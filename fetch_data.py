@@ -23,12 +23,22 @@ RESULT_FILE = os.path.join(_DIR, 'new_high_stocks.json')
 MAX_WORKERS = 30
 TIMEOUT = 8
 
+# --- Module-level cache for stock code updates ---
+_last_code_update_date = None
+
 # --- Step 0: Get all A-share stock codes ---
 def get_all_codes():
     """Get all A-share codes, categorized by board.
     Uses broad prefix matching to be future-proof for new code ranges.
     """
-    helpers.update_stock_codes()
+    global _last_code_update_date
+    from datetime import date
+    today = date.today()
+    if _last_code_update_date != today:
+        helpers.update_stock_codes()
+        _last_code_update_date = today
+    else:
+        print("  Stock codes already updated today, skipping.")
     codes = helpers.get_stock_codes()
     result = []
     for c in codes:
@@ -337,6 +347,7 @@ def find_new_high_stocks(historical, realtime, stock_list):
                 'ipo_date': ipo_date,
                 'first_open': first_open,
                 'change_pct': rt.get('涨跌(%)', 0),
+                '_monthly_ath_excl': monthly_ath,
             })
         else:
             print(f"  [FILTERED] {code} {rt.get('name','')} - cached ATH={hist.get('all_time_high',0):.2f}, "
@@ -351,12 +362,40 @@ def find_new_high_stocks(historical, realtime, stock_list):
     print(f"  Pass 2: {len(new_highs)} verified new-high stocks")
     return new_highs
 
-def calculate_metrics(new_highs):
+def prefetch_daily_klines(new_highs, days=250):
+    """Pre-fetch daily klines for all new-high stocks in parallel.
+    Returns dict {code: klines_list}.
+    """
+    print(f"Pre-fetching daily klines ({days} days) for {len(new_highs)} stocks...")
+
+    def fetch_one(stock):
+        klines = fetch_daily_kline(stock['prefix'], stock['code'], days=days)
+        return stock['code'], klines
+
+    cache = {}
+    with ThreadPoolExecutor(max_workers=20) as executor:
+        futures = [executor.submit(fetch_one, s) for s in new_highs]
+        for f in as_completed(futures):
+            try:
+                code, klines = f.result()
+                if klines:
+                    cache[code] = klines
+            except:
+                pass
+
+    print(f"  Pre-fetched daily klines for {len(cache)}/{len(new_highs)} stocks")
+    return cache
+
+def calculate_metrics(new_highs, daily_klines_cache=None):
     """For each new-high stock, fetch daily kline and calculate detailed metrics"""
     print(f"Calculating metrics for {len(new_highs)} new-high stocks...")
+    if daily_klines_cache is None:
+        daily_klines_cache = {}
 
     def process_stock(stock):
-        klines = fetch_daily_kline(stock['prefix'], stock['code'], days=120)
+        klines = daily_klines_cache.get(stock['code'])
+        if not klines:
+            klines = fetch_daily_kline(stock['prefix'], stock['code'], days=120)
         if not klines or len(klines) < 5:
             return stock
 
@@ -445,7 +484,7 @@ def calculate_metrics(new_highs):
             stock['gain_from_low'] = 0
 
         # 7. Gain since 2024-09-24 bull market
-        # Only calculate if not already set by fetch_924_prices() (which is more accurate)
+        # Only calculate if not already set by pre-fetched 924 prices (which is more accurate)
         if 'gain_since_924' not in stock or 'price_at_924' not in stock:
             bull_start_close = None
             for i, d in enumerate(dates):
@@ -511,17 +550,21 @@ def calculate_metrics(new_highs):
     return results
 
 
-def add_extra_metrics(new_highs):
+def add_extra_metrics(new_highs, daily_klines_cache=None):
     """Add extra metrics: days since prev ATH, MA breaks, consecutive streaks"""
     from datetime import datetime
     print("Calculating extra metrics (ATH streaks, MA breaks)...")
+    if daily_klines_cache is None:
+        daily_klines_cache = {}
 
     def process(stock):
         code = stock['code']
         prefix = stock['prefix']
 
-        # Fetch longer daily kline (250 days) for better streak detection
-        klines = fetch_daily_kline(prefix, code, days=250)
+        # Use pre-fetched daily klines (250 days) from cache
+        klines = daily_klines_cache.get(code)
+        if not klines:
+            klines = fetch_daily_kline(prefix, code, days=250)
         if not klines or len(klines) < 5:
             stock.update({'days_since_prev_ath': -1, 'true_consecutive_ath_days': 0,
                           'longest_daily_higher_high': stock.get('consecutive_new_high_days', 0),
@@ -541,24 +584,8 @@ def add_extra_metrics(new_highs):
         if n < 5:
             return stock
 
-        # Fetch monthly kline to get ATH before current month (for accurate running max start)
-        symbol = f'{prefix}{code}'
-        url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},month,,,800,qfq'
-        prev_ath_from_monthly = 0
-        prev_ath_month = ''
-        try:
-            r = requests.get(url, timeout=TIMEOUT)
-            data = json.loads(r.text)
-            stock_data = data.get('data', {}).get(symbol, {})
-            mklines = stock_data.get('qfqmonth') or stock_data.get('month')
-            if mklines and len(mklines) >= 2:
-                for mk in mklines[:-1]:  # exclude current month
-                    h = float(mk[3])
-                    if h > prev_ath_from_monthly:
-                        prev_ath_from_monthly = h
-                        prev_ath_month = mk[0]
-        except:
-            pass
+        # Use pre-stored monthly ATH (from verify step) instead of re-fetching
+        prev_ath_from_monthly = stock.get('_monthly_ath_excl', 0)
 
         # --- A. True consecutive ATH days ---
         # Track running max from prev monthly ATH (before current month)
@@ -589,14 +616,6 @@ def add_extra_metrics(new_highs):
                 prev_dt = datetime.strptime(prev_date_str, '%Y-%m-%d')
                 stock['days_since_prev_ath'] = (today_dt - prev_dt).days
                 stock['prev_ath_date'] = prev_date_str
-            except:
-                stock['days_since_prev_ath'] = -1
-        elif prev_ath_month:
-            try:
-                today_dt = datetime.strptime(dates[-1], '%Y-%m-%d')
-                prev_dt = datetime.strptime(prev_ath_month, '%Y-%m-%d')
-                stock['days_since_prev_ath'] = (today_dt - prev_dt).days
-                stock['prev_ath_date'] = prev_ath_month
             except:
                 stock['days_since_prev_ath'] = -1
         else:
@@ -651,42 +670,6 @@ def add_extra_metrics(new_highs):
             except:
                 pass
     return results
-
-# --- Step 5: Get 924 bull market start prices ---
-def fetch_924_prices(new_highs):
-    """Fetch prices around 2024-09-24 for gain calculation"""
-    print("Fetching 924 bull market reference prices...")
-
-    def fetch_long_kline(stock):
-        symbol = f"{stock['prefix']}{stock['code']}"
-        url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},day,2024-09-20,2024-10-10,20,qfq'
-        try:
-            r = requests.get(url, timeout=TIMEOUT)
-            data = json.loads(r.text)
-            stock_data = data.get('data', {}).get(symbol, {})
-            klines = stock_data.get('qfqday') or stock_data.get('day')
-            if klines:
-                # Find closest to 2024-09-24, use close price as reference
-                for k in klines:
-                    if k[0] >= '2024-09-24':
-                        return stock['code'], float(k[2])  # close on that day
-                return stock['code'], float(klines[0][2])  # first available close
-        except:
-            pass
-        return stock['code'], None
-
-    with ThreadPoolExecutor(max_workers=20) as executor:
-        futures = [executor.submit(fetch_long_kline, s) for s in new_highs]
-        prices_924 = {}
-        for f in as_completed(futures):
-            try:
-                code, price = f.result()
-                if price:
-                    prices_924[code] = price
-            except:
-                pass
-
-    return prices_924
 
 # --- Step 6: Fetch industry & concept from Eastmoney ---
 # Non-meaningful board tags to filter out
@@ -1083,32 +1066,69 @@ def main():
             json.dump([], f)
         return
 
-    # Step 4: Get 924 reference prices
-    prices_924 = fetch_924_prices(new_highs)
+    # Step 4: Pre-fetch daily klines (250 days) for all new-high stocks once
+    daily_klines_cache = prefetch_daily_klines(new_highs, days=250)
+
+    # Step 4b: Extract 924 reference prices from pre-fetched daily klines
+    print("Extracting 924 bull market reference prices from cached klines...")
+    prices_924_count = 0
     for s in new_highs:
-        if s['code'] in prices_924:
-            p924 = prices_924[s['code']]
+        klines = daily_klines_cache.get(s['code'])
+        if not klines:
+            continue
+        p924 = None
+        for k in klines:
+            if k[0] >= '2024-09-24':
+                try:
+                    p924 = float(k[2])
+                except (ValueError, IndexError):
+                    pass
+                break
+        if p924 is None and klines:
+            try:
+                p924 = float(klines[0][2])
+                s['bull_start_note'] = f'earliest: {klines[0][0]}'
+            except (ValueError, IndexError):
+                pass
+        if p924 and p924 > 0:
             s['price_at_924'] = p924
-            if p924 > 0:
-                s['gain_since_924'] = round((s['now_price'] - p924) / p924 * 100, 2)
+            s['gain_since_924'] = round((s['now_price'] - p924) / p924 * 100, 2)
+            prices_924_count += 1
+    print(f"  Extracted 924 prices for {prices_924_count}/{len(new_highs)} stocks")
 
     # Step 5: Calculate detailed metrics
-    new_highs = calculate_metrics(new_highs)
+    new_highs = calculate_metrics(new_highs, daily_klines_cache)
 
     # Step 6: Extra metrics (ATH streaks, MA breaks, days since prev ATH)
-    new_highs = add_extra_metrics(new_highs)
+    new_highs = add_extra_metrics(new_highs, daily_klines_cache)
 
-    # Step 7: Fetch industry & concept from Eastmoney
-    new_highs = fetch_all_concepts(new_highs)
+    # Step 7-10: Fetch Eastmoney data in parallel (concepts + turnover + announcements)
+    print("Fetching Eastmoney data (concepts, turnover, announcements) in parallel...")
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        future_concepts = executor.submit(fetch_all_concepts, list(new_highs))
+        future_turnover = executor.submit(fetch_free_float_turnover, list(new_highs))
+        future_announcements = executor.submit(fetch_stock_announcements, list(new_highs), 14)
 
-    # Step 8: Fetch actual turnover (free-float based) from Eastmoney
-    new_highs = fetch_free_float_turnover(new_highs)
+        concepts_result = future_concepts.result()
+        turnover_result = future_turnover.result()
+        announcements_result = future_announcements.result()
 
-    # Step 9: Assign driving concept (today's most relevant theme per stock)
+    # Merge results back: build lookup dicts from parallel results
+    concepts_map = {s['code']: s for s in concepts_result}
+    turnover_map = {s['code']: s for s in turnover_result}
+    announcements_map = {s['code']: s for s in announcements_result}
+    for s in new_highs:
+        code = s['code']
+        if code in concepts_map:
+            s['industry'] = concepts_map[code].get('industry', s.get('industry', ''))
+            s['concept'] = concepts_map[code].get('concept', s.get('concept', ''))
+        if code in turnover_map:
+            s['turnover'] = turnover_map[code].get('turnover', s.get('turnover', 0))
+        if code in announcements_map:
+            s['recent_announcements'] = announcements_map[code].get('recent_announcements', [])
+
+    # Assign driving concept (depends on concepts being available)
     new_highs = assign_driving_concept(new_highs)
-
-    # Step 10: Fetch recent announcements (catalyst detection)
-    new_highs = fetch_stock_announcements(new_highs, days=14)
 
     # Sort by strength score
     new_highs.sort(key=lambda x: x.get('strength_score', 0), reverse=True)

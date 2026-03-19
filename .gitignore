@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+historical_highs.json
+new_high_stocks.json
+index.html
+*.tmp

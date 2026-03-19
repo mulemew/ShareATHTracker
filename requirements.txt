@@ -1,0 +1,5 @@
+easyquotation>=0.7
+requests>=2.28
+pandas>=1.5
+gradio>=5.23.0
+apscheduler>=3.10

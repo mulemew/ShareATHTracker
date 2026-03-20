@@ -1239,6 +1239,188 @@ def fetch_popularity(new_highs):
     return new_highs
 
 
+def fetch_market_sentiment():
+    """Fetch market sentiment indicators from Eastmoney APIs.
+    Returns dict with limit-up/down stats, advance/decline counts, and cycle phase.
+    """
+    from datetime import date
+    today_str = date.today().strftime('%Y%m%d')
+    headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
+    sentiment = {
+        'limit_up': 0,
+        'limit_down': 0,
+        'broken_limit_up': 0,
+        'broken_rate': 0,
+        'consecutive_limit_up': 0,  # stocks with 2+ consecutive limit-up days
+        'advance': 0,
+        'decline': 0,
+        'flat': 0,
+        'advance_decline_ratio': 0,
+        'cycle_phase': '',
+        'cycle_description': '',
+    }
+
+    # 1. Limit-up pool (涨停)
+    try:
+        url = f'https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={today_str}'
+        r = requests.get(url, timeout=TIMEOUT, headers=headers)
+        data = r.json()
+        pool = data.get('data', {}).get('pool', [])
+        sentiment['limit_up'] = len(pool)
+        # Count consecutive limit-up (连板: zbc >= 2)
+        consecutive = [s for s in pool if s.get('zbc', 0) >= 2]
+        sentiment['consecutive_limit_up'] = len(consecutive)
+    except Exception as e:
+        print(f"  [WARN] Failed to fetch limit-up pool: {e}")
+
+    # 2. Limit-down pool (跌停)
+    try:
+        url = f'https://push2ex.eastmoney.com/getTopicDTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fund:asc&date={today_str}'
+        r = requests.get(url, timeout=TIMEOUT, headers=headers)
+        data = r.json()
+        pool = data.get('data', {}).get('pool', [])
+        sentiment['limit_down'] = len(pool)
+    except Exception as e:
+        print(f"  [WARN] Failed to fetch limit-down pool: {e}")
+
+    # 3. Broken limit-up pool (炸板)
+    try:
+        url = f'https://push2ex.eastmoney.com/getTopicZBPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={today_str}'
+        r = requests.get(url, timeout=TIMEOUT, headers=headers)
+        data = r.json()
+        pool = data.get('data', {}).get('pool', [])
+        sentiment['broken_limit_up'] = len(pool)
+    except Exception as e:
+        print(f"  [WARN] Failed to fetch broken limit-up pool: {e}")
+
+    # Calculate broken rate
+    total_attempted = sentiment['limit_up'] + sentiment['broken_limit_up']
+    if total_attempted > 0:
+        sentiment['broken_rate'] = round(sentiment['broken_limit_up'] / total_attempted * 100, 1)
+
+    # 4. Advance/Decline counts
+    try:
+        base_url = ('https://push2.eastmoney.com/api/qt/clist/get'
+                    '?pn=1&pz=1&po=1&np=1&fltt=2&invt=2&fid=f3'
+                    '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f3')
+
+        # Total count
+        r = requests.get(base_url, timeout=TIMEOUT, headers=headers)
+        total = r.json().get('data', {}).get('total', 0)
+
+        # Advance count (f3 > 0)
+        r = requests.get(base_url + '&filter=(f3>0)', timeout=TIMEOUT, headers=headers)
+        advance = r.json().get('data', {}).get('total', 0)
+
+        # Decline count (f3 < 0)
+        r = requests.get(base_url + '&filter=(f3<0)', timeout=TIMEOUT, headers=headers)
+        decline = r.json().get('data', {}).get('total', 0)
+
+        sentiment['advance'] = advance
+        sentiment['decline'] = decline
+        sentiment['flat'] = total - advance - decline
+
+        if decline > 0:
+            sentiment['advance_decline_ratio'] = round(advance / decline, 2)
+        elif advance > 0:
+            sentiment['advance_decline_ratio'] = 99.0
+        else:
+            sentiment['advance_decline_ratio'] = 1.0
+    except Exception as e:
+        print(f"  [WARN] Failed to fetch advance/decline counts: {e}")
+
+    # 5. Detect cycle phase
+    phase, description = detect_market_cycle(sentiment)
+    sentiment['cycle_phase'] = phase
+    sentiment['cycle_description'] = description
+
+    print(f"  Market sentiment: 涨停={sentiment['limit_up']}, 跌停={sentiment['limit_down']}, "
+          f"炸板率={sentiment['broken_rate']}%, 连板={sentiment['consecutive_limit_up']}, "
+          f"涨/跌={sentiment['advance']}/{sentiment['decline']}, "
+          f"周期={phase}")
+
+    return sentiment
+
+
+def detect_market_cycle(sentiment):
+    """Detect short-term market cycle phase based on sentiment indicators.
+    Returns (phase_name, description) tuple.
+    Phases: 冰点 / 回暖 / 高潮 / 退潮
+    """
+    score = 0
+
+    # Factor 1: Limit-up count
+    lu = sentiment.get('limit_up', 0)
+    if lu < 20:
+        score -= 3
+    elif lu < 40:
+        score -= 1
+    elif lu < 70:
+        score += 1
+    elif lu < 120:
+        score += 3
+    else:
+        score += 4
+
+    # Factor 2: Advance/Decline ratio
+    adr = sentiment.get('advance_decline_ratio', 1.0)
+    if adr < 0.4:
+        score -= 3
+    elif adr < 0.7:
+        score -= 1
+    elif adr < 1.3:
+        score += 0
+    elif adr < 2.5:
+        score += 2
+    else:
+        score += 3
+
+    # Factor 3: Broken limit-up rate (lower is better)
+    br = sentiment.get('broken_rate', 0)
+    if br > 50:
+        score -= 2
+    elif br > 35:
+        score -= 1
+    elif br < 20:
+        score += 1
+
+    # Factor 4: Consecutive limit-up stocks
+    clu = sentiment.get('consecutive_limit_up', 0)
+    if clu == 0:
+        score -= 2
+    elif clu <= 3:
+        score += 0
+    elif clu <= 8:
+        score += 2
+    else:
+        score += 3
+
+    # Factor 5: Limit-down count (fewer = better)
+    ld = sentiment.get('limit_down', 0)
+    if ld > 30:
+        score -= 2
+    elif ld > 15:
+        score -= 1
+    elif ld < 5:
+        score += 1
+
+    # Map score to phase
+    if score >= 7:
+        phase = '高潮'
+        desc = '市场情绪亢奋，涨停数量多，赚钱效应强，注意追高风险'
+    elif score >= 2:
+        phase = '回暖'
+        desc = '市场情绪回升中，赚钱效应逐步修复，可适度参与'
+    elif score >= -3:
+        phase = '退潮'
+        desc = '市场情绪降温，高位股分歧加大，注意控制仓位'
+    else:
+        phase = '冰点'
+        desc = '市场情绪极度低迷，亏钱效应明显，但往往酝酿反转机会'
+
+    return phase, desc
+
+
 # --- Main ---
 def main():
     print("=" * 60)
@@ -1247,6 +1429,14 @@ def main():
 
     # Clear per-scan hfq cache
     _hfq_cache.clear()
+
+    # Step 0a: Fetch market sentiment
+    print("Fetching market sentiment...")
+    sentiment = fetch_market_sentiment()
+    sentiment_file = os.path.join(_DIR, 'market_sentiment.json')
+    with open(sentiment_file, 'w') as f:
+        json.dump(sentiment, f, ensure_ascii=False, indent=2)
+    print(f"Market sentiment saved to {sentiment_file}")
 
     # Step 0: Get stock list
     stock_list = get_all_codes()

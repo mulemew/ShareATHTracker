@@ -28,6 +28,7 @@ KEEP_ALIVE_INTERVAL_SECONDS = 300
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
+CACHE_FILE = os.path.join(BASE_DIR, "historical_highs.json")
 
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
@@ -145,12 +146,12 @@ scheduler = BackgroundScheduler(daemon=True)
 
 
 def _scheduled_scan():
-    has_report = os.path.exists(INDEX_FILE)
-    if not _is_trading_window() and has_report:
+    is_fresh = not os.path.exists(CACHE_FILE) or not os.path.exists(INDEX_FILE)
+    if not _is_trading_window() and not is_fresh:
         log.info("非交易时段，跳过扫描")
         return
-    if not has_report:
-        log.info("报告不存在，非交易时段也执行一次扫描")
+    if is_fresh:
+        log.info("首次部署（缺少缓存或报告），执行完整扫描")
     try:
         run_scan()
     except Exception:

@@ -388,9 +388,8 @@ def prefetch_daily_klines(new_highs, days=250):
     return cache
 
 
-def _gain_from_low_hfq(prefix, code):
-    """Fetch hfq (backward-adjusted) monthly kline and compute gain from historical low.
-    Returns the percentage gain, or None on failure."""
+def _fetch_hfq_monthly(prefix, code):
+    """Fetch hfq (backward-adjusted) monthly kline. Returns klines list or None."""
     symbol = f'{prefix}{code}'
     url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},month,,,800,hfq'
     try:
@@ -400,13 +399,48 @@ def _gain_from_low_hfq(prefix, code):
         klines = stock_data.get('hfqmonth') or stock_data.get('month')
         if not klines or len(klines) < 2:
             return None
+        return klines
+    except Exception as e:
+        print(f"  hfq fetch failed for {symbol}: {e}")
+        return None
+
+
+# Per-scan cache so the same stock doesn't get fetched twice in one run
+_hfq_cache = {}
+
+
+def _get_hfq_monthly(prefix, code):
+    """Get hfq monthly klines with per-scan caching."""
+    key = f'{prefix}{code}'
+    if key not in _hfq_cache:
+        _hfq_cache[key] = _fetch_hfq_monthly(prefix, code)
+    return _hfq_cache[key]
+
+
+def _gain_from_low_hfq(prefix, code):
+    """Compute gain from historical low using hfq data.
+    Returns the percentage gain, or None on failure."""
+    klines = _get_hfq_monthly(prefix, code)
+    if not klines:
+        return None
+    try:
         min_low = min(float(k[4]) for k in klines)
         current_close = float(klines[-1][2])
         if min_low <= 0 or current_close <= 0:
             return None
         return round((current_close - min_low) / min_low * 100, 2)
-    except Exception as e:
-        print(f"  hfq fetch failed for {symbol}: {e}")
+    except Exception:
+        return None
+
+
+def _ipo_price_hfq(prefix, code):
+    """Get IPO price (first bar open) from hfq data. Returns float or None."""
+    klines = _get_hfq_monthly(prefix, code)
+    if not klines:
+        return None
+    try:
+        return float(klines[0][1])
+    except Exception:
         return None
 
 
@@ -533,7 +567,12 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
         # Already have stock['turnover']
 
         # 9. IPO price approximation (first_open from monthly data)
-        stock['ipo_price'] = stock.get('first_open', 0)
+        fo = stock.get('first_open', 0)
+        if fo < 0:
+            hfq_price = _ipo_price_hfq(stock.get('prefix', ''), stock.get('code', ''))
+            stock['ipo_price'] = hfq_price if hfq_price and hfq_price > 0 else 0
+        else:
+            stock['ipo_price'] = fo
 
         # 10. Recent price trend for scoring
         if len(closes) >= 20:
@@ -1082,6 +1121,9 @@ def main():
     print("=" * 60)
     print("A股历史新高股票筛选器")
     print("=" * 60)
+
+    # Clear per-scan hfq cache
+    _hfq_cache.clear()
 
     # Step 0: Get stock list
     stock_list = get_all_codes()

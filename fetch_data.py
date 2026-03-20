@@ -348,6 +348,7 @@ def find_new_high_stocks(historical, realtime, stock_list):
                 'first_open': first_open,
                 'change_pct': rt.get('涨跌(%)', 0),
                 '_monthly_ath_excl': monthly_ath,
+                '_monthly_ath_excl_date': monthly_ath_date,
             })
         else:
             print(f"  [FILTERED] {code} {rt.get('name','')} - cached ATH={hist.get('all_time_high',0):.2f}, "
@@ -477,9 +478,16 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
 
         # 6. Gain from all-time low
         atl = stock.get('all_time_low', 0)
-        if atl > 0:
+        if atl > 0 and atl < 999999:
             gain_from_low = round((current_close - atl) / atl * 100, 2)
             stock['gain_from_low'] = gain_from_low
+        elif atl <= 0 and len(closes) > 0:
+            # Fallback: use lowest close in available daily klines
+            min_close = min(closes)
+            if min_close > 0:
+                stock['gain_from_low'] = round((current_close - min_close) / min_close * 100, 2)
+            else:
+                stock['gain_from_low'] = 0
         else:
             stock['gain_from_low'] = 0
 
@@ -619,7 +627,18 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
             except:
                 stock['days_since_prev_ath'] = -1
         else:
-            stock['days_since_prev_ath'] = -1
+            # Fallback: use monthly ATH date from verify step
+            prev_ath_month = stock.get('_monthly_ath_excl_date', '')
+            if prev_ath_month:
+                try:
+                    today_dt = datetime.strptime(dates[-1], '%Y-%m-%d')
+                    prev_dt = datetime.strptime(prev_ath_month, '%Y-%m-%d')
+                    stock['days_since_prev_ath'] = (today_dt - prev_dt).days
+                    stock['prev_ath_date'] = prev_ath_month
+                except:
+                    stock['days_since_prev_ath'] = -1
+            else:
+                stock['days_since_prev_ath'] = -1
 
         # --- C. Longest consecutive daily higher-high streak ---
         # Each day's high > previous day's high (not necessarily ATH)

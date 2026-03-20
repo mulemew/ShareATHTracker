@@ -11,6 +11,7 @@ from datetime import datetime, timezone, timedelta
 
 TEMPLATE_FILE = os.path.join(os.path.dirname(__file__), 'output', 'report.html')
 DATA_FILE = os.path.join(os.path.dirname(__file__), 'new_high_stocks.json')
+SENTIMENT_FILE = os.path.join(os.path.dirname(__file__), 'market_sentiment.json')
 OUTPUT_FILE = os.path.join(os.path.dirname(__file__), 'index.html')
 
 
@@ -21,6 +22,12 @@ def main():
 
     if not stocks:
         print("No stocks in data file, generating empty report.")
+
+    # Read sentiment data
+    sentiment = {}
+    if os.path.exists(SENTIMENT_FILE):
+        with open(SENTIMENT_FILE, 'r', encoding='utf-8') as f:
+            sentiment = json.load(f)
 
     # Read template
     with open(TEMPLATE_FILE, 'r', encoding='utf-8') as f:
@@ -37,6 +44,18 @@ def main():
     html = re.sub(
         r'const DATA=\[.*?\];',
         lambda m: replacement,
+        html,
+        count=1,
+        flags=re.DOTALL,
+    )
+
+    # 1b. Replace SENTIMENT object
+    sentiment_json = json.dumps(sentiment, ensure_ascii=False, separators=(',', ':'))
+    sentiment_json = sentiment_json.replace('</', '<\\/')
+    sentiment_replacement = f'const SENTIMENT={sentiment_json};'
+    html = re.sub(
+        r'const SENTIMENT=\{.*?\};',
+        lambda m: sentiment_replacement,
         html,
         count=1,
         flags=re.DOTALL,

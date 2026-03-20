@@ -1271,6 +1271,20 @@ def main():
         return
 
     # Step 4: Pre-fetch daily klines (250 days) for all new-high stocks once
+    # First, set default values for fields that may not be populated by later steps
+    for s in new_highs:
+        s.setdefault('industry', '')
+        s.setdefault('concept', '')
+        s.setdefault('driving_concept', '')
+        s.setdefault('driving_concept_rank', -1)
+        s.setdefault('recent_announcements', [])
+        s.setdefault('em_rank', 0)
+        s.setdefault('em_rank_change', 0)
+        s.setdefault('ths_rank', 0)
+        s.setdefault('ths_hot_value', '0')
+        s.setdefault('ths_analysis', '')
+        s.setdefault('popularity_rank', 0)
+
     daily_klines_cache = prefetch_daily_klines(new_highs, days=250)
 
     # Step 4b: Extract 924 reference prices from pre-fetched daily klines

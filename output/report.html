@@ -58,8 +58,9 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 .pulse{animation:pulse-glow 2s ease-in-out infinite}
 @keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
 .float-anim{animation:float 6s ease-in-out infinite}
-.section{opacity:0;transform:translateY(40px)}
+.section{opacity:0;transform:translateY(40px);transition:opacity .6s ease,transform .6s ease}
 </style>
+<noscript><style>.section{opacity:1!important;transform:none!important}</style></noscript>
 </head>
 <body>
 <!-- Progress bar -->
@@ -225,7 +226,7 @@ function renderKPI(){
 
   // Secondary stats
   const boards={};DATA.forEach(d=>{boards[d.board]=(boards[d.board]||0)+1});
-  const industries={};DATA.forEach(d=>{const ind=d.industry.split('/')[0];industries[ind]=(industries[ind]||0)+1});
+  const industries={};DATA.forEach(d=>{const ind=(d.industry||'').split('/')[0];if(ind)industries[ind]=(industries[ind]||0)+1});
   const topIndustry=Object.entries(industries).sort((a,b)=>b[1]-a[1])[0];
   const avgTurnover=(DATA.reduce((a,d)=>a+d.turnover,0)/DATA.length).toFixed(1);
   const totalMcap=(DATA.reduce((a,d)=>a+d.market_cap,0)).toFixed(0);
@@ -463,7 +464,7 @@ function fillTable(){
     const t=searchTerm.toLowerCase();
     filtered=filtered.filter(d=>
       d.code.includes(t)||d.name.toLowerCase().includes(t)||
-      d.industry.toLowerCase().includes(t)||d.concept.toLowerCase().includes(t)
+      (d.industry||'').toLowerCase().includes(t)||(d.concept||'').toLowerCase().includes(t)
     );
   }
   if(sortCol!==null){
@@ -487,9 +488,16 @@ function fillTable(){
 
 // ===== INIT =====
 document.addEventListener('DOMContentLoaded',()=>{
-  renderKPI();
-  const charts=[renderTreemap(),renderBoardPie(),renderMcapDist(),renderConceptBar(),renderStrengthBar(),renderBubble(),renderGainCompare(),renderTurnoverScatter(),renderRadar(),renderRiskReward()].filter(Boolean);
-  renderTable();
+  let charts=[];
+  try{
+    renderKPI();
+  }catch(e){console.error('renderKPI failed:',e)}
+  try{
+    charts=[renderTreemap(),renderBoardPie(),renderMcapDist(),renderConceptBar(),renderStrengthBar(),renderBubble(),renderGainCompare(),renderTurnoverScatter(),renderRadar(),renderRiskReward()].filter(Boolean);
+  }catch(e){console.error('Chart render failed:',e)}
+  try{
+    renderTable();
+  }catch(e){console.error('renderTable failed:',e)}
 
   // Search & filter
   document.getElementById('searchInput').addEventListener('input',e=>{searchTerm=e.target.value;fillTable()});
@@ -513,14 +521,25 @@ document.addEventListener('DOMContentLoaded',()=>{
     pb.style.transform=`scaleX(${p})`;
   });
 
-  // GSAP ScrollTrigger animations
-  gsap.registerPlugin(ScrollTrigger);
-  gsap.utils.toArray('.section').forEach(el=>{
-    gsap.to(el,{opacity:1,y:0,duration:0.8,ease:'power2.out',scrollTrigger:{trigger:el,start:'top 85%',toggleActions:'play none none none'}});
-  });
+  // GSAP ScrollTrigger animations (with fallback if CDN fails)
+  try{
+    gsap.registerPlugin(ScrollTrigger);
+    gsap.utils.toArray('.section').forEach(el=>{
+      gsap.to(el,{opacity:1,y:0,duration:0.8,ease:'power2.out',scrollTrigger:{trigger:el,start:'top 85%',toggleActions:'play none none none'}});
+    });
+    // Hero parallax
+    gsap.to('#hero',{yPercent:20,ease:'none',scrollTrigger:{trigger:'#hero',start:'top top',end:'bottom top',scrub:true}});
+  }catch(e){
+    console.warn('GSAP not available, revealing sections directly',e);
+    document.querySelectorAll('.section').forEach(el=>{el.style.opacity='1';el.style.transform='none';});
+  }
 
-  // Hero parallax
-  gsap.to('#hero',{yPercent:20,ease:'none',scrollTrigger:{trigger:'#hero',start:'top top',end:'bottom top',scrub:true}});
+  // Safety fallback: reveal sections after 3s if still hidden
+  setTimeout(()=>{
+    document.querySelectorAll('.section').forEach(el=>{
+      if(getComputedStyle(el).opacity==='0'){el.style.opacity='1';el.style.transform='none';}
+    });
+  },3000);
 });
 </script>
 </body>

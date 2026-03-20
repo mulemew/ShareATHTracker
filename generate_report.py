@@ -29,6 +29,8 @@ def main():
     # 1. Replace DATA array
     #    Match: const DATA=[...]; (the entire array, which may span multiple lines)
     data_json = json.dumps(stocks, ensure_ascii=False, separators=(',', ':'))
+    # Escape </ sequences to prevent premature </script> tag closure in HTML
+    data_json = data_json.replace('</', '<\\/')
     html = re.sub(
         r'const DATA=\[.*?\];',
         f'const DATA={data_json};',

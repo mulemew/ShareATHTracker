@@ -57,11 +57,40 @@ def _now_cst() -> datetime:
     return datetime.now(CST)
 
 
-def _is_trading_window() -> bool:
-    now = _now_cst()
-    if now.weekday() >= 5:
+_trading_day_cache = {"date": "", "is_trading": False}
+
+
+def _is_trading_day() -> bool:
+    """Check if today is an A-share trading day using Eastmoney index data.
+    Result is cached per calendar day to avoid repeated API calls."""
+    today_str = _now_cst().strftime("%Y-%m-%d")
+    if _trading_day_cache["date"] == today_str:
+        return _trading_day_cache["is_trading"]
+
+    # Quick weekend check
+    if _now_cst().weekday() >= 5:
+        _trading_day_cache.update({"date": today_str, "is_trading": False})
         return False
-    t = now.time()
+
+    try:
+        url = ("https://push2his.eastmoney.com/api/qt/stock/kline/get"
+               "?secid=1.000001&fields1=f1&fields2=f51&klt=101&fqt=0"
+               "&end=20991231&lmt=1")
+        r = req_lib.get(url, timeout=10)
+        last_trade_date = r.json()["data"]["klines"][-1].split(",")[0]
+        is_trading = (last_trade_date == today_str)
+    except Exception as e:
+        log.warning(f"Trading day check failed: {e}, assuming yes")
+        is_trading = True
+
+    _trading_day_cache.update({"date": today_str, "is_trading": is_trading})
+    return is_trading
+
+
+def _is_trading_window() -> bool:
+    if not _is_trading_day():
+        return False
+    t = _now_cst().time()
     from datetime import time as dt_time
     return dt_time(9, 15) <= t <= dt_time(15, 0)
 

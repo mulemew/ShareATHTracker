@@ -1116,6 +1116,88 @@ def assign_driving_concept(new_highs):
     return new_highs
 
 
+# --- Step 11: Fetch popularity rankings from Eastmoney & THS ---
+def _fetch_eastmoney_popularity():
+    """Fetch Eastmoney popularity ranking. Returns dict {code: {rank, rank_change}}."""
+    result = {}
+    try:
+        url = 'https://emappdata.eastmoney.com/stockrank/getAllCurrentList'
+        payload = {
+            'appId': 'appId01', 'pageNo': 1, 'pageSize': 100,
+            'globalId': '786e4c21-70dc-435a-93bb-38'
+        }
+        r = requests.post(url, json=payload, timeout=TIMEOUT)
+        data = r.json().get('data', [])
+        for item in data:
+            sc = item.get('sc', '')  # e.g. "SH600396" or "SZ000815"
+            code = sc[2:]  # strip prefix
+            result[code] = {
+                'em_rank': item.get('rk', 0),
+                'em_rank_change': -item.get('rc', 0),  # rc>0 means dropped, negate for intuitive display
+            }
+    except Exception as e:
+        print(f"  Eastmoney popularity fetch failed: {e}")
+    return result
+
+
+def _fetch_ths_popularity():
+    """Fetch THS (同花顺) hot stock ranking. Returns dict {code: {rank, rate, analysis}}."""
+    result = {}
+    try:
+        url = ('https://dq.10jqka.com.cn/fuyao/hot_list_data/out/hot_list/v1/stock'
+               '?stock_type=a&type=hour&list_type=normal')
+        headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+        r = requests.get(url, headers=headers, timeout=TIMEOUT)
+        stock_list = r.json().get('data', {}).get('stock_list', [])
+        for i, item in enumerate(stock_list):
+            code = item.get('code', '')
+            result[code] = {
+                'ths_rank': i + 1,
+                'ths_hot_value': item.get('rate', '0'),
+                'ths_analysis': item.get('analyse', ''),
+            }
+    except Exception as e:
+        print(f"  THS popularity fetch failed: {e}")
+    return result
+
+
+def fetch_popularity(new_highs):
+    """Attach popularity rankings from Eastmoney and THS to new-high stocks."""
+    print("Fetching popularity rankings ...")
+    em_data = {}
+    ths_data = {}
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        f_em = executor.submit(_fetch_eastmoney_popularity)
+        f_ths = executor.submit(_fetch_ths_popularity)
+        em_data = f_em.result()
+        ths_data = f_ths.result()
+
+    print(f"  Eastmoney: {len(em_data)} stocks, THS: {len(ths_data)} stocks")
+
+    matched = 0
+    for stock in new_highs:
+        code = stock['code']
+        em = em_data.get(code, {})
+        ths = ths_data.get(code, {})
+
+        stock['em_rank'] = em.get('em_rank', 0)
+        stock['em_rank_change'] = em.get('em_rank_change', 0)
+        stock['ths_rank'] = ths.get('ths_rank', 0)
+        stock['ths_hot_value'] = ths.get('ths_hot_value', '0')
+        stock['ths_analysis'] = ths.get('ths_analysis', '')
+
+        # Composite: best rank from either platform (lower = hotter)
+        ranks = [r for r in [em.get('em_rank', 0), ths.get('ths_rank', 0)] if r > 0]
+        stock['popularity_rank'] = min(ranks) if ranks else 0
+
+        if ranks:
+            matched += 1
+
+    print(f"  Matched {matched}/{len(new_highs)} new-high stocks with popularity data")
+    return new_highs
+
+
 # --- Main ---
 def main():
     print("=" * 60)
@@ -1210,6 +1292,9 @@ def main():
 
     # Assign driving concept (depends on concepts being available)
     new_highs = assign_driving_concept(new_highs)
+
+    # Step 11: Fetch popularity rankings
+    new_highs = fetch_popularity(new_highs)
 
     # Sort by strength score
     new_highs.sort(key=lambda x: x.get('strength_score', 0), reverse=True)

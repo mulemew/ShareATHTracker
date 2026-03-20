@@ -391,6 +391,19 @@ function renderRiskReward(){
 const TABLE_COLS=[
   {key:'code',label:'代码',fmt:v=>`<span class="mono" style="color:${C.cyan}">${v}</span>`},
   {key:'name',label:'名称',fmt:v=>`<span style="font-weight:600">${v}</span>`},
+  {key:'popularity_rank',label:'热度',fmt:(v,d)=>{
+    if(!v||v<=0)return`<span style="color:#555">-</span>`;
+    const em=d.em_rank||0,emC=d.em_rank_change||0,ths=d.ths_rank||0;
+    const clr=v<=10?'#ff4444':v<=30?'#ff8800':v<=50?'#ffcc00':'#aaa';
+    const arrow=emC>0?`<span style="color:#ff4444;font-size:10px">▲${emC}</span>`:emC<0?`<span style="color:#00cc66;font-size:10px">▼${Math.abs(emC)}</span>`:'';
+    const tipParts=[];
+    if(em)tipParts.push(`东方财富: 第${em}名`+(emC>0?` (↑${emC})`:emC<0?` (↓${Math.abs(emC)})`:''));
+    if(ths)tipParts.push(`同花顺: 第${ths}名`);
+    const analysis=(d.ths_analysis||'').replace(/"/g,'&quot;').substring(0,300);
+    if(analysis)tipParts.push('---\n'+analysis);
+    const tip=tipParts.join('\n');
+    return`<span class="mono" style="color:${clr};font-weight:700;cursor:help" title="${tip}">${v} ${arrow}</span>`;
+  },sort:'num'},
   {key:'board',label:'市场分类',fmt:v=>boardTag(v)},
   {key:'industry',label:'行业'},
   {key:'concept',label:'核心概念',fmt:v=>`<span style="font-size:11px;color:#aaa;max-width:180px;display:inline-block;overflow:hidden;text-overflow:ellipsis" title="${v}">${v}</span>`},
@@ -466,7 +479,7 @@ function fillTable(){
     `<tr>${TABLE_COLS.map((col,i)=>{
       const v=d[col.key];
       const cls=i<2?` class="sticky-col-${i}"`:'';
-      return `<td${cls}>${col.fmt?col.fmt(v):(v??'-')}</td>`;
+      return `<td${cls}>${col.fmt?col.fmt(v,d):(v??'-')}</td>`;
     }).join('')}</tr>`
   ).join('');
   document.getElementById('tableCount').textContent=`显示 ${filtered.length} / ${DATA.length} 条`;

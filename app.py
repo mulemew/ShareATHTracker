@@ -145,9 +145,12 @@ scheduler = BackgroundScheduler(daemon=True)
 
 
 def _scheduled_scan():
-    if not _is_trading_window():
+    has_report = os.path.exists(INDEX_FILE)
+    if not _is_trading_window() and has_report:
         log.info("非交易时段，跳过扫描")
         return
+    if not has_report:
+        log.info("报告不存在，非交易时段也执行一次扫描")
     try:
         run_scan()
     except Exception:

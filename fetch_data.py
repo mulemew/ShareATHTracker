@@ -138,11 +138,7 @@ def fetch_all_historical_highs(stock_list):
         print(f"Loaded {len(cached)} cached entries")
 
     results = dict(cached)
-    # Mark entries with bad all_time_low (0 or missing) for re-fetch
-    bad_codes = {c for c, v in cached.items() if v.get('all_time_low', 0) <= 0}
-    to_fetch = [(p, c, b) for p, c, b in stock_list if c not in cached or c in bad_codes]
-    if bad_codes:
-        print(f"  Found {len(bad_codes)} cached entries with bad all_time_low, will re-fetch")
+    to_fetch = [(p, c, b) for p, c, b in stock_list if c not in cached]
 
     if not to_fetch:
         print("All stocks cached, skipping full fetch")

@@ -12,6 +12,7 @@ import html
 import threading
 import traceback
 import logging
+import requests
 from datetime import datetime, timezone, timedelta
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -21,6 +22,8 @@ from apscheduler.schedulers.background import BackgroundScheduler
 # ---------------------------------------------------------------------------
 CST = timezone(timedelta(hours=8))
 SCAN_INTERVAL_SECONDS = 60
+KEEP_ALIVE_URL = "https://huggingface.co/spaces/kuailedubage/AShareATHTracker"
+KEEP_ALIVE_INTERVAL_SECONDS = 60
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
@@ -194,6 +197,25 @@ scheduler.add_job(
     coalesce=True,
 )
 
+
+def _keep_alive():
+    """Ping own Space URL to prevent HF free-tier sleep."""
+    try:
+        r = requests.get(KEEP_ALIVE_URL, timeout=15)
+        log.info(f"Keep-alive ping: {r.status_code}")
+    except Exception as e:
+        log.warning(f"Keep-alive ping failed: {e}")
+
+
+scheduler.add_job(
+    _keep_alive,
+    "interval",
+    seconds=KEEP_ALIVE_INTERVAL_SECONDS,
+    id="keep_alive",
+    max_instances=1,
+    coalesce=True,
+)
+
 # ---------------------------------------------------------------------------
 # Initial scan (runs once at startup in a background thread)
 # ---------------------------------------------------------------------------
@@ -232,6 +254,7 @@ with gr.Blocks(
             scale=4,
         )
         refresh_btn = gr.Button("刷新数据", variant="primary", scale=1)
+        auto_refresh = gr.Timer(value=60)
 
     report_html = gr.HTML(
         value=_PLACEHOLDER_HTML.format(msg="正在加载，请稍候..."),
@@ -241,6 +264,13 @@ with gr.Blocks(
     # Wire up the refresh button
     refresh_btn.click(
         fn=refresh_callback,
+        inputs=[],
+        outputs=[status_box, report_html],
+    )
+
+    # Auto-refresh display every 60 seconds (shows latest data without re-scanning)
+    auto_refresh.tick(
+        fn=load_current,
         inputs=[],
         outputs=[status_box, report_html],
     )

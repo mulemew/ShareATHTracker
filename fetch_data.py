@@ -92,7 +92,7 @@ def fetch_monthly_kline(prefix, code, retries=2):
                     if h > all_time_high:
                         all_time_high = h
                         high_date = k[0]
-                    if l < all_time_low:
+                    if l > 0 and l < all_time_low:
                         all_time_low = l
                         low_date = k[0]
                 except (ValueError, IndexError):

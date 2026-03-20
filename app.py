@@ -180,10 +180,8 @@ def get_report_html() -> str:
 # Gradio callbacks
 # ---------------------------------------------------------------------------
 def refresh_callback():
-    """Triggered by the refresh button."""
-    status = run_scan()
-    report = get_report_html()
-    return status, report
+    """Triggered by the refresh button - just reload the latest report."""
+    return load_current()
 
 
 def load_current():

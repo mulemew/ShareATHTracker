@@ -234,7 +234,7 @@ def find_new_high_stocks(historical, realtime, stock_list):
         prev_ath = hist.get('all_time_high', 0)
 
         # Use cached ATH as initial filter
-        if today_high >= prev_ath:
+        if today_high > prev_ath:
             candidates.append((code, rt, hist))
 
     if not candidates:
@@ -321,7 +321,7 @@ def find_new_high_stocks(historical, realtime, stock_list):
         today_high = rt.get('high', 0)
 
         # Verify against true pre-today ATH
-        if today_high >= true_ath:
+        if today_high > true_ath:
             name = rt.get('name', '')
             new_highs.append({
                 'code': code,

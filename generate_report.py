@@ -31,9 +31,12 @@ def main():
     data_json = json.dumps(stocks, ensure_ascii=False, separators=(',', ':'))
     # Escape </ sequences to prevent premature </script> tag closure in HTML
     data_json = data_json.replace('</', '<\\/')
+    # Use lambda replacement to avoid re.sub interpreting backslash sequences
+    # (e.g. \n in JSON strings would otherwise become literal newlines)
+    replacement = f'const DATA={data_json};'
     html = re.sub(
         r'const DATA=\[.*?\];',
-        f'const DATA={data_json};',
+        lambda m: replacement,
         html,
         count=1,
         flags=re.DOTALL,

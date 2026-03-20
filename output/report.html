@@ -38,6 +38,10 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 .data-table tr:hover td{background:rgba(0,255,242,.04)}
 .data-table .pos{color:#ff4444}
 .data-table .neg{color:#00cc66}
+.data-table .sticky-col-0,.data-table .sticky-col-1{position:sticky;background:rgba(10,10,26,.97);z-index:1}
+.data-table th.sticky-col-0,.data-table th.sticky-col-1{z-index:3}
+.data-table .sticky-col-0{left:0}
+.data-table .sticky-col-1{left:var(--col0-width,60px);box-shadow:2px 0 6px rgba(0,0,0,.4)}
 .tag{display:inline-block;padding:2px 8px;border-radius:4px;font-size:10px;font-weight:600;letter-spacing:.5px}
 .tag-main{background:rgba(0,255,242,.12);color:var(--cyan)}
 .tag-gem{background:rgba(255,0,255,.12);color:var(--magenta)}
@@ -413,22 +417,25 @@ let sortCol=null,sortDir=1,filterBoard='all',searchTerm='';
 
 function renderTable(){
   const head=document.getElementById('tableHead');
-  head.innerHTML=TABLE_COLS.map((col,i)=>`<th data-idx="${i}">${col.label}</th>`).join('');
+  head.innerHTML=TABLE_COLS.map((col,i)=>`<th data-idx="${i}" class="${i<2?'sticky-col-'+i:''}">${col.label}</th>`).join('');
 
   head.querySelectorAll('th').forEach(th=>{
     th.addEventListener('click',()=>{
       const idx=+th.dataset.idx;
       if(sortCol===idx){sortDir*=-1}else{sortCol=idx;sortDir=-1}
-      head.querySelectorAll('th').forEach(t=>t.className='');
-      th.className=sortDir>0?'sorted-asc':'sorted-desc';
+      head.querySelectorAll('th').forEach((t,i)=>t.className=i<2?'sticky-col-'+i:'');
+      th.className=(idx<2?'sticky-col-'+idx+' ':'')+(sortDir>0?'sorted-asc':'sorted-desc');
       fillTable();
     });
   });
   // Default sort by strength
   sortCol=TABLE_COLS.findIndex(c=>c.key==='strength_score');
   sortDir=-1;
-  head.querySelector(`th[data-idx="${sortCol}"]`).className='sorted-desc';
+  head.querySelector(`th[data-idx="${sortCol}"]`).className='sorted-desc sticky-col-'+sortCol;
   fillTable();
+  // Measure first column width to position the second sticky column
+  const th0=head.querySelector('.sticky-col-0');
+  if(th0){document.getElementById('mainTable').style.setProperty('--col0-width',th0.offsetWidth+'px')}
 }
 
 function fillTable(){
@@ -451,9 +458,10 @@ function fillTable(){
   }
   const body=document.getElementById('tableBody');
   body.innerHTML=filtered.map(d=>
-    `<tr>${TABLE_COLS.map(col=>{
+    `<tr>${TABLE_COLS.map((col,i)=>{
       const v=d[col.key];
-      return `<td>${col.fmt?col.fmt(v):(v??'-')}</td>`;
+      const cls=i<2?` class="sticky-col-${i}"`:'';
+      return `<td${cls}>${col.fmt?col.fmt(v):(v??'-')}</td>`;
     }).join('')}</tr>`
   ).join('');
   document.getElementById('tableCount').textContent=`显示 ${filtered.length} / ${DATA.length} 条`;

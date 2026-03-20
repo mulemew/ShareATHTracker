@@ -272,7 +272,6 @@ with gr.Blocks(
             scale=4,
         )
         refresh_btn = gr.Button("刷新数据", variant="primary", scale=1)
-        auto_refresh = gr.Timer(value=60)
 
     report_html = gr.HTML(
         value=_PLACEHOLDER_HTML.format(msg="正在加载，请稍候..."),
@@ -282,13 +281,6 @@ with gr.Blocks(
     # Wire up the refresh button
     refresh_btn.click(
         fn=refresh_callback,
-        inputs=[],
-        outputs=[status_box, report_html],
-    )
-
-    # Auto-refresh display every 60 seconds (shows latest data without re-scanning)
-    auto_refresh.tick(
-        fn=load_current,
         inputs=[],
         outputs=[status_box, report_html],
     )

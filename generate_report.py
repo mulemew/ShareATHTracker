@@ -7,7 +7,7 @@
 import json
 import re
 import os
-from datetime import date
+from datetime import datetime, timezone, timedelta
 
 TEMPLATE_FILE = os.path.join(os.path.dirname(__file__), 'output', 'report.html')
 DATA_FILE = os.path.join(os.path.dirname(__file__), 'new_high_stocks.json')
@@ -37,9 +37,11 @@ def main():
         flags=re.DOTALL,
     )
 
-    # 2. Update date in title and hero section
-    today = date.today().strftime('%Y-%m-%d')
-    today_dot = date.today().strftime('%Y.%m.%d')
+    # 2. Update date/time in title and hero section
+    CST = timezone(timedelta(hours=8))
+    now = datetime.now(CST)
+    today = now.strftime('%Y-%m-%d')
+    today_dot_time = now.strftime('%Y.%m.%d %H:%M:%S')
 
     # <title>A股历史新高雷达 | 2026-03-18</title>
     html = re.sub(
@@ -47,10 +49,10 @@ def main():
         rf'\g<1>{today}\2',
         html,
     )
-    # Hero date line: 2026.03.18 · NEON NOIR EDITION
+    # Hero date line: 2026.03.18 · NEON NOIR EDITION → 2026.03.20 15:30:45 · NEON NOIR EDITION
     html = re.sub(
-        r'\d{4}\.\d{2}\.\d{2}( · NEON NOIR EDITION)',
-        rf'{today_dot}\1',
+        r'\d{4}\.\d{2}\.\d{2}[\d: ]*( · NEON NOIR EDITION)',
+        rf'{today_dot_time}\1',
         html,
     )
 

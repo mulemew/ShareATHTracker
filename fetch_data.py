@@ -764,24 +764,30 @@ CONCEPT_BLACKLIST_KEYWORDS = ['板块', '指数', '成份', '上证', '深证', 
                                'MSCI', '标普', '富时', '央国企改革', '沪深']
 
 def fetch_stock_concepts(code):
-    """Fetch industry & concept tags from Eastmoney for a single stock code."""
+    """Fetch industry & concept tags from Eastmoney for a single stock code.
+    Returns (industry, concept_str, concept_codes) where concept_codes is a list
+    of board codes like ['BK0877', 'BK0714'] for precise matching against rankings.
+    """
     url = (
         'https://datacenter.eastmoney.com/securities/api/data/v1/get'
         '?reportName=RPT_F10_CORETHEME_BOARDTYPE'
-        '&columns=SECURITY_CODE,BOARD_NAME,BOARD_TYPE'
+        '&columns=SECURITY_CODE,BOARD_NAME,BOARD_TYPE,NEW_BOARD_CODE,IS_PRECISE,BOARD_RANK'
         f'&filter=(SECURITY_CODE=%22{code}%22)'
+        '&pageSize=50'
     )
     try:
         r = requests.get(url, timeout=TIMEOUT)
         data = r.json()
         if not data.get('success') or not data.get('result', {}).get('data'):
-            return None, None
+            return None, None, []
 
         industries = []
         concepts = []
+        concept_codes = []
         for item in data['result']['data']:
             name = item.get('BOARD_NAME', '')
             btype = item.get('BOARD_TYPE', '')
+            board_code = item.get('NEW_BOARD_CODE', '')
             if not name:
                 continue
             # Skip blacklisted tags
@@ -797,14 +803,16 @@ def fetch_stock_concepts(code):
                 if any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
                     continue
                 concepts.append(name)
+                if board_code:
+                    concept_codes.append(board_code)
 
         # Take top industry (most specific: last one is usually broadest, first is specific)
         industry = industries[0] if industries else ''
         # Take top 3-5 concept tags
         concept_str = '/'.join(concepts[:5]) if concepts else ''
-        return industry, concept_str
+        return industry, concept_str, concept_codes
     except Exception as e:
-        return None, None
+        return None, None, []
 
 
 def fetch_all_concepts(new_highs):
@@ -812,28 +820,30 @@ def fetch_all_concepts(new_highs):
     print(f"Fetching industry/concept from Eastmoney for {len(new_highs)} stocks...")
 
     def fetch_one(stock):
-        industry, concept = fetch_stock_concepts(stock['code'])
-        return stock['code'], industry, concept
+        industry, concept, concept_codes = fetch_stock_concepts(stock['code'])
+        return stock['code'], industry, concept, concept_codes
 
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [executor.submit(fetch_one, s) for s in new_highs]
         results = {}
         for f in as_completed(futures):
             try:
-                code, industry, concept = f.result()
-                results[code] = (industry, concept)
+                code, industry, concept, concept_codes = f.result()
+                results[code] = (industry, concept, concept_codes)
             except:
                 pass
 
     updated = 0
     for s in new_highs:
         if s['code'] in results:
-            ind, con = results[s['code']]
+            ind, con, codes = results[s['code']]
             if ind is not None:
                 s['industry'] = ind
                 updated += 1
             if con is not None:
                 s['concept'] = con
+            if codes:
+                s['_concept_codes'] = codes
 
     print(f"  Updated industry/concept for {updated}/{len(new_highs)} stocks")
     return new_highs
@@ -1023,7 +1033,9 @@ def fetch_stock_announcements(new_highs, days=14):
 
 def fetch_concept_board_rankings():
     """Fetch today's concept board rankings from Eastmoney push2 API.
-    Returns dict: {board_name: {'rank': int, 'change_pct': float}} or empty dict if unavailable.
+    Returns (by_name, by_code) where:
+      by_name: {board_name: {'rank': int, 'change_pct': float, 'code': str}}
+      by_code: {board_code: {'rank': int, 'change_pct': float, 'name': str}}
     """
     url = ('https://push2.eastmoney.com/api/qt/clist/get'
            '?pn=1&pz=500&fid=f3&fs=m:90+t:3'
@@ -1037,35 +1049,40 @@ def fetch_concept_board_rankings():
         if isinstance(items, dict):
             items = list(items.values())
         if not items:
-            return {}
+            return {}, {}
         # Sort by change_pct descending
         items.sort(key=lambda x: x.get('f3', 0) or 0, reverse=True)
-        result = {}
+        by_name = {}
+        by_code = {}
         for rank, it in enumerate(items, 1):
             name = it.get('f14', '')
+            code = it.get('f12', '')  # e.g. "BK0877"
             pct = it.get('f3', 0) or 0
             if name:
-                result[name] = {'rank': rank, 'change_pct': pct / 1 if isinstance(pct, float) else pct}
-        print(f"  Loaded {len(result)} concept board rankings (top: {items[0].get('f14','')} {items[0].get('f3',0)}%)")
-        return result
+                by_name[name] = {'rank': rank, 'change_pct': pct / 1 if isinstance(pct, float) else pct, 'code': code}
+            if code:
+                by_code[code] = {'rank': rank, 'change_pct': pct / 1 if isinstance(pct, float) else pct, 'name': name}
+        print(f"  Loaded {len(by_name)} concept board rankings (top: {items[0].get('f14','')} {items[0].get('f3',0)}%)")
+        return by_name, by_code
     except Exception as e:
         print(f"  [WARN] Failed to fetch concept board rankings: {e}")
-        return {}
+        return {}, {}
 
 
 def assign_driving_concept(new_highs):
     """For each stock, determine the most relevant 'driving concept' today.
-    Strategy:
-      1. Try push2 API: match stock's concepts against today's board rankings, pick highest-ranked
-      2. Fallback: among new-high stocks' concepts, pick the one with most peers (= likely hot theme)
+    Strategy (in priority order):
+      1. Match stock's concept board codes against global board rankings (precise)
+      2. Match stock's concept names against board ranking names (exact string match)
+      3. Fallback: among new-high stocks' concepts, pick the one with most peers
     Adds 'driving_concept' and 'driving_concept_rank' to each stock.
     """
     print("Determining driving concept for each stock...")
 
-    # Method 1: concept board rankings from Eastmoney
-    board_ranks = fetch_concept_board_rankings()
+    # Fetch concept board rankings (by name and by code)
+    board_ranks_by_name, board_ranks_by_code = fetch_concept_board_rankings()
 
-    # Method 2 (fallback): count concept frequency among new-high stocks
+    # Fallback: count concept frequency among new-high stocks
     concept_peer_count = {}
     concept_peer_gain = {}
     for s in new_highs:
@@ -1076,43 +1093,67 @@ def assign_driving_concept(new_highs):
             concept_peer_count[tag] = concept_peer_count.get(tag, 0) + 1
             concept_peer_gain.setdefault(tag, []).append(s.get('change_pct', 0))
 
+    matched_by_code = 0
+    matched_by_name = 0
+    matched_by_peer = 0
+
     for s in new_highs:
         tags = [t.strip() for t in (s.get('concept', '') or '').split('/') if t.strip()]
-        if not tags:
+        concept_codes = s.get('_concept_codes', [])
+
+        if not tags and not concept_codes:
             s['driving_concept'] = s.get('industry', '')
             s['driving_concept_rank'] = -1
             continue
 
-        if board_ranks:
-            # Match against board rankings: find the concept with best (lowest) rank number
-            matched = [(t, board_ranks[t]['rank'], board_ranks[t]['change_pct'])
-                       for t in tags if t in board_ranks]
-            if matched:
-                best = min(matched, key=lambda x: x[1])
+        # Method 1: Match by board code (most precise)
+        if board_ranks_by_code and concept_codes:
+            code_matches = []
+            for bc in concept_codes:
+                if bc in board_ranks_by_code:
+                    info = board_ranks_by_code[bc]
+                    code_matches.append((info['name'], info['rank'], info['change_pct']))
+            if code_matches:
+                best = min(code_matches, key=lambda x: x[1])
                 s['driving_concept'] = best[0]
                 s['driving_concept_rank'] = best[1]
+                matched_by_code += 1
                 continue
-            # If none matched exactly, try substring match
-            for t in tags:
-                for bname, binfo in board_ranks.items():
-                    if t in bname or bname in t:
-                        matched.append((bname, binfo['rank'], binfo['change_pct']))
-            if matched:
-                best = min(matched, key=lambda x: x[1])
+
+        # Method 2: Match by name against board rankings
+        if board_ranks_by_name and tags:
+            # Exact name match first
+            name_matches = [(t, board_ranks_by_name[t]['rank'], board_ranks_by_name[t]['change_pct'])
+                           for t in tags if t in board_ranks_by_name]
+            if not name_matches:
+                # Substring match as fallback
+                for t in tags:
+                    for bname, binfo in board_ranks_by_name.items():
+                        if t in bname or bname in t:
+                            name_matches.append((bname, binfo['rank'], binfo['change_pct']))
+            if name_matches:
+                best = min(name_matches, key=lambda x: x[1])
                 s['driving_concept'] = best[0]
                 s['driving_concept_rank'] = best[1]
+                matched_by_name += 1
                 continue
 
-        # Fallback: pick concept with most new-high peers, tiebreak by avg gain
-        best_tag = max(tags, key=lambda t: (
-            concept_peer_count.get(t, 0),
-            sum(concept_peer_gain.get(t, [0])) / max(len(concept_peer_gain.get(t, [1])), 1)
-        ))
-        s['driving_concept'] = best_tag
-        s['driving_concept_rank'] = -1
+        # Method 3: Fallback - pick concept with most new-high peers
+        if tags:
+            best_tag = max(tags, key=lambda t: (
+                concept_peer_count.get(t, 0),
+                sum(concept_peer_gain.get(t, [0])) / max(len(concept_peer_gain.get(t, [1])), 1)
+            ))
+            s['driving_concept'] = best_tag
+            s['driving_concept_rank'] = -1
+            matched_by_peer += 1
+        else:
+            s['driving_concept'] = s.get('industry', '')
+            s['driving_concept_rank'] = -1
 
-    method = 'board rankings' if board_ranks else 'peer frequency'
-    print(f"  Assigned driving concepts via {method}")
+    total = len(new_highs)
+    print(f"  Driving concepts: {matched_by_code} by board code, {matched_by_name} by name, "
+          f"{matched_by_peer} by peer frequency, {total - matched_by_code - matched_by_name - matched_by_peer} unmatched")
     return new_highs
 
 
@@ -1285,6 +1326,8 @@ def main():
         if code in concepts_map:
             s['industry'] = concepts_map[code].get('industry', s.get('industry', ''))
             s['concept'] = concepts_map[code].get('concept', s.get('concept', ''))
+            if concepts_map[code].get('_concept_codes'):
+                s['_concept_codes'] = concepts_map[code]['_concept_codes']
         if code in turnover_map:
             s['turnover'] = turnover_map[code].get('turnover', s.get('turnover', 0))
         if code in announcements_map:
@@ -1308,9 +1351,10 @@ def main():
               f"回落:{s.get('pullback_pct',0):5.2f}% | 连续:{s.get('consecutive_new_high_days',0)}天 | "
               f"强度:{s.get('strength_score',0):5.1f}")
 
-    # Save results
+    # Save results (strip internal fields prefixed with _)
+    output = [{k: v for k, v in s.items() if not k.startswith('_')} for s in new_highs]
     with open(RESULT_FILE, 'w') as f:
-        json.dump(new_highs, f, ensure_ascii=False, indent=2)
+        json.dump(output, f, ensure_ascii=False, indent=2)
     print(f"\nResults saved to {RESULT_FILE}")
 
 if __name__ == '__main__':

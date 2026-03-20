@@ -92,7 +92,7 @@ def fetch_monthly_kline(prefix, code, retries=2):
                     if h > all_time_high:
                         all_time_high = h
                         high_date = k[0]
-                    if l > 0 and l < all_time_low:
+                    if l < all_time_low:
                         all_time_low = l
                         low_date = k[0]
                 except (ValueError, IndexError):
@@ -481,8 +481,9 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
         if atl > 0 and atl < 999999:
             gain_from_low = round((current_close - atl) / atl * 100, 2)
             stock['gain_from_low'] = gain_from_low
-        elif atl <= 0 and len(closes) > 0:
-            # Fallback: use lowest close in available daily klines
+        elif len(closes) > 0:
+            # Fallback: ATL is zero, negative (qfq artifact), or missing.
+            # Use lowest close in available daily klines instead.
             min_close = min(closes)
             if min_close > 0:
                 stock['gain_from_low'] = round((current_close - min_close) / min_close * 100, 2)

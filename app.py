@@ -23,7 +23,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 CST = timezone(timedelta(hours=8))
 SCAN_INTERVAL_SECONDS = 60
 KEEP_ALIVE_URL = "https://huggingface.co/spaces/kuailedubage/AShareATHTracker"
-KEEP_ALIVE_INTERVAL_SECONDS = 60
+KEEP_ALIVE_INTERVAL_SECONDS = 300  # 5 minutes, enough to prevent sleep
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
@@ -51,6 +51,8 @@ _state = {
     "last_update": "尚未更新",
     "is_running": False,
     "last_error": "",
+    "report_html_cache": "",       # cached rendered HTML
+    "report_mtime": 0,             # index.html modification time when cache was built
 }
 
 
@@ -138,9 +140,21 @@ _PLACEHOLDER_HTML = (
 
 
 def get_report_html() -> str:
-    """Return an HTML string to embed the generated report via iframe srcdoc."""
+    """Return an HTML string to embed the generated report via iframe srcdoc.
+    Uses a cache to avoid re-reading and re-escaping the ~60KB file on every call.
+    """
     if not os.path.exists(INDEX_FILE):
         return _PLACEHOLDER_HTML.format(msg="报告尚未生成，请点击「刷新数据」")
+
+    try:
+        mtime = os.path.getmtime(INDEX_FILE)
+    except OSError:
+        mtime = 0
+
+    # Return cached version if file hasn't changed
+    with _lock:
+        if _state["report_html_cache"] and _state["report_mtime"] == mtime:
+            return _state["report_html_cache"]
 
     try:
         with open(INDEX_FILE, "r", encoding="utf-8") as fh:
@@ -153,7 +167,13 @@ def get_report_html() -> str:
 
     # Escape content for safe embedding inside srcdoc="..."
     escaped = html.escape(content, quote=True)
-    return _IFRAME_TEMPLATE.format(srcdoc=escaped)
+    result = _IFRAME_TEMPLATE.format(srcdoc=escaped)
+
+    with _lock:
+        _state["report_html_cache"] = result
+        _state["report_mtime"] = mtime
+
+    return result
 
 
 # ---------------------------------------------------------------------------

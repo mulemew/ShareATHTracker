@@ -116,6 +116,9 @@ scheduler = BackgroundScheduler(daemon=True)
 
 
 def _scheduled_scan():
+    if not _is_trading_window():
+        log.info("非交易时段，跳过扫描")
+        return
     try:
         run_scan()
     except Exception:

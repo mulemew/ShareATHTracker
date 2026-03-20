@@ -387,6 +387,29 @@ def prefetch_daily_klines(new_highs, days=250):
     print(f"  Pre-fetched daily klines for {len(cache)}/{len(new_highs)} stocks")
     return cache
 
+
+def _gain_from_low_hfq(prefix, code):
+    """Fetch hfq (backward-adjusted) monthly kline and compute gain from historical low.
+    Returns the percentage gain, or None on failure."""
+    symbol = f'{prefix}{code}'
+    url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},month,,,800,hfq'
+    try:
+        r = requests.get(url, timeout=TIMEOUT)
+        data = json.loads(r.text)
+        stock_data = data.get('data', {}).get(symbol, {})
+        klines = stock_data.get('hfqmonth') or stock_data.get('month')
+        if not klines or len(klines) < 2:
+            return None
+        min_low = min(float(k[4]) for k in klines)
+        current_close = float(klines[-1][2])
+        if min_low <= 0 or current_close <= 0:
+            return None
+        return round((current_close - min_low) / min_low * 100, 2)
+    except Exception as e:
+        print(f"  hfq fetch failed for {symbol}: {e}")
+        return None
+
+
 def calculate_metrics(new_highs, daily_klines_cache=None):
     """For each new-high stock, fetch daily kline and calculate detailed metrics"""
     print(f"Calculating metrics for {len(new_highs)} new-high stocks...")
@@ -481,9 +504,12 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
         if atl > 0 and atl < 999999:
             gain_from_low = round((current_close - atl) / atl * 100, 2)
             stock['gain_from_low'] = gain_from_low
+        elif atl < 0:
+            # qfq price went negative due to heavy dividends – use hfq to compute
+            gfl = _gain_from_low_hfq(stock.get('prefix', ''), stock.get('code', ''))
+            stock['gain_from_low'] = gfl if gfl is not None else 0
         elif len(closes) > 0:
-            # Fallback: ATL is zero, negative (qfq artifact), or missing.
-            # Use lowest close in available daily klines instead.
+            # ATL is 0 or 999999 – fallback to daily kline min close
             min_close = min(closes)
             if min_close > 0:
                 stock['gain_from_low'] = round((current_close - min_close) / min_close * 100, 2)

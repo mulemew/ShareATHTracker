@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-A股历史新高雷达 - Hugging Face Spaces (Gradio) 入口
+A股历史新高雷达 - Hugging Face Spaces (FastAPI) 入口
 自动定时扫描A股全市场，找出创历史新高的股票并生成可视化报告。
 """
 
-import gradio as gr
 import os
 import sys
-import html
 import threading
 import traceback
 import logging
-import requests
+import requests as req_lib
 from datetime import datetime, timezone, timedelta
 
+import uvicorn
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, JSONResponse
 from apscheduler.schedulers.background import BackgroundScheduler
 
 # ---------------------------------------------------------------------------
@@ -23,13 +24,11 @@ from apscheduler.schedulers.background import BackgroundScheduler
 CST = timezone(timedelta(hours=8))
 SCAN_INTERVAL_SECONDS = 60
 KEEP_ALIVE_URL = "https://huggingface.co/spaces/kuailedubage/AShareATHTracker"
-KEEP_ALIVE_INTERVAL_SECONDS = 300  # 5 minutes, enough to prevent sleep
+KEEP_ALIVE_INTERVAL_SECONDS = 300
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
-RESULT_FILE = os.path.join(BASE_DIR, "new_high_stocks.json")
 
-# Ensure our directory is on sys.path so we can import the helper modules
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
@@ -44,15 +43,13 @@ logging.basicConfig(
 log = logging.getLogger("app")
 
 # ---------------------------------------------------------------------------
-# Shared state (guarded by a lock)
+# Shared state
 # ---------------------------------------------------------------------------
 _lock = threading.Lock()
 _state = {
     "last_update": "尚未更新",
     "is_running": False,
     "last_error": "",
-    "report_html_cache": "",       # cached rendered HTML
-    "report_mtime": 0,             # index.html modification time when cache was built
 }
 
 
@@ -61,10 +58,8 @@ def _now_cst() -> datetime:
 
 
 def _is_trading_window() -> bool:
-    """Return True if current CST time is within A-share extended session
-    (09:15 - 15:00 on weekdays)."""
     now = _now_cst()
-    if now.weekday() >= 5:  # Saturday / Sunday
+    if now.weekday() >= 5:
         return False
     t = now.time()
     from datetime import time as dt_time
@@ -75,13 +70,9 @@ def _is_trading_window() -> bool:
 # Core scan pipeline
 # ---------------------------------------------------------------------------
 def run_scan() -> str:
-    """Execute fetch_data.main() then generate_report.main().
-
-    Returns a human-readable status string.
-    """
     with _lock:
         if _state["is_running"]:
-            return "⏳ 扫描正在进行中，请稍候..."
+            return "扫描正在进行中"
         _state["is_running"] = True
 
     trading_note = ""
@@ -90,9 +81,6 @@ def run_scan() -> str:
 
     try:
         log.info("开始扫描 ...")
-
-        # Import fresh each time so module-level caches are reusable across
-        # calls but we don't need importlib.reload.
         import fetch_data
         import generate_report
 
@@ -100,7 +88,7 @@ def run_scan() -> str:
         generate_report.main()
 
         now_str = _now_cst().strftime("%Y-%m-%d %H:%M:%S")
-        status = f"✅ 最近更新: {now_str} CST {trading_note}"
+        status = f"最近更新: {now_str} CST {trading_note}"
         log.info(status)
 
         with _lock:
@@ -111,7 +99,7 @@ def run_scan() -> str:
     except Exception as exc:
         tb = traceback.format_exc()
         log.error("扫描出错:\n%s", tb)
-        err_msg = f"❌ 扫描出错: {exc} {trading_note}"
+        err_msg = f"扫描出错: {exc} {trading_note}"
         with _lock:
             _state["last_error"] = str(exc)
         return err_msg
@@ -122,84 +110,12 @@ def run_scan() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Report rendering helpers
-# ---------------------------------------------------------------------------
-_IFRAME_TEMPLATE = (
-    '<iframe srcdoc="{srcdoc}" '
-    'style="width:100%;height:80vh;border:none;background:#0a0a1a;" '
-    'sandbox="allow-scripts allow-same-origin allow-popups" '
-    'loading="lazy"></iframe>'
-)
-
-_PLACEHOLDER_HTML = (
-    '<div style="display:flex;align-items:center;justify-content:center;'
-    "height:60vh;background:#0a0a1a;color:#8888aa;font-size:1.2rem;"
-    'font-family:sans-serif;">'
-    "{msg}</div>"
-)
-
-
-def get_report_html() -> str:
-    """Return an HTML string to embed the generated report via iframe srcdoc.
-    Uses a cache to avoid re-reading and re-escaping the ~60KB file on every call.
-    """
-    if not os.path.exists(INDEX_FILE):
-        return _PLACEHOLDER_HTML.format(msg="报告尚未生成，请点击「刷新数据」")
-
-    try:
-        mtime = os.path.getmtime(INDEX_FILE)
-    except OSError:
-        mtime = 0
-
-    # Return cached version if file hasn't changed
-    with _lock:
-        if _state["report_html_cache"] and _state["report_mtime"] == mtime:
-            return _state["report_html_cache"]
-
-    try:
-        with open(INDEX_FILE, "r", encoding="utf-8") as fh:
-            content = fh.read()
-    except Exception as exc:
-        return _PLACEHOLDER_HTML.format(msg=f"读取报告失败: {exc}")
-
-    if not content.strip():
-        return _PLACEHOLDER_HTML.format(msg="报告文件为空")
-
-    # Escape content for safe embedding inside srcdoc="..."
-    escaped = html.escape(content, quote=True)
-    result = _IFRAME_TEMPLATE.format(srcdoc=escaped)
-
-    with _lock:
-        _state["report_html_cache"] = result
-        _state["report_mtime"] = mtime
-
-    return result
-
-
-# ---------------------------------------------------------------------------
-# Gradio callbacks
-# ---------------------------------------------------------------------------
-def refresh_callback():
-    """Triggered by the refresh button - just reload the latest report."""
-    return load_current()
-
-
-def load_current():
-    """Return current status + whatever report exists on disk (if any)."""
-    with _lock:
-        status = _state["last_update"]
-    report = get_report_html()
-    return status, report
-
-
-# ---------------------------------------------------------------------------
 # Background scheduler
 # ---------------------------------------------------------------------------
 scheduler = BackgroundScheduler(daemon=True)
 
 
 def _scheduled_scan():
-    """Wrapper called by APScheduler."""
     try:
         run_scan()
     except Exception:
@@ -217,9 +133,8 @@ scheduler.add_job(
 
 
 def _keep_alive():
-    """Ping own Space URL to prevent HF free-tier sleep."""
     try:
-        r = requests.get(KEEP_ALIVE_URL, timeout=15)
+        r = req_lib.get(KEEP_ALIVE_URL, timeout=15)
         log.info(f"Keep-alive ping: {r.status_code}")
     except Exception as e:
         log.warning(f"Keep-alive ping failed: {e}")
@@ -235,7 +150,7 @@ scheduler.add_job(
 )
 
 # ---------------------------------------------------------------------------
-# Initial scan (runs once at startup in a background thread)
+# Initial scan
 # ---------------------------------------------------------------------------
 def _initial_scan():
     log.info("Running initial scan on startup ...")
@@ -244,56 +159,43 @@ def _initial_scan():
 
 
 threading.Thread(target=_initial_scan, daemon=True).start()
-
-# Start the periodic scheduler after the initial scan thread is kicked off
 scheduler.start()
 
 # ---------------------------------------------------------------------------
-# Build Gradio UI
+# FastAPI app
 # ---------------------------------------------------------------------------
-with gr.Blocks(
-    title="A股历史新高雷达",
-    theme=gr.themes.Base(),
-    css="""
-    #report-frame { min-height: 80vh; }
-    .gradio-container { max-width: 100% !important; padding: 0.5rem !important; }
-    """,
-) as demo:
-    gr.Markdown(
-        "## A股历史新高雷达\n"
-        "实时扫描A股全市场，发现创历史新高的股票。每 1 分钟自动刷新。"
-    )
+app = FastAPI(title="A股历史新高雷达")
 
-    with gr.Row():
-        status_box = gr.Textbox(
-            value="正在初始化，首次扫描可能需要数分钟...",
-            label="状态",
-            interactive=False,
-            scale=4,
-        )
-        refresh_btn = gr.Button("刷新数据", variant="primary", scale=1)
+_LOADING_PAGE = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>A股历史新高雷达</title>
+<style>body{margin:0;background:#0a0a1a;display:flex;align-items:center;
+justify-content:center;height:100vh;color:#8888aa;font-family:sans-serif;
+font-size:1.2rem}</style></head>
+<body>报告生成中，请稍候刷新页面...</body></html>"""
 
-    report_html = gr.HTML(
-        value=_PLACEHOLDER_HTML.format(msg="正在加载，请稍候..."),
-        elem_id="report-frame",
-    )
 
-    # Wire up the refresh button
-    refresh_btn.click(
-        fn=refresh_callback,
-        inputs=[],
-        outputs=[status_box, report_html],
-    )
+@app.get("/", response_class=HTMLResponse)
+async def root():
+    """Serve the report HTML directly as the main page."""
+    if os.path.exists(INDEX_FILE):
+        with open(INDEX_FILE, "r", encoding="utf-8") as f:
+            return HTMLResponse(content=f.read())
+    return HTMLResponse(content=_LOADING_PAGE)
 
-    # On page load, show whatever is already available
-    demo.load(
-        fn=load_current,
-        inputs=[],
-        outputs=[status_box, report_html],
-    )
+
+@app.get("/api/status")
+async def status():
+    """Return scan status as JSON."""
+    with _lock:
+        return JSONResponse({
+            "last_update": _state["last_update"],
+            "is_running": _state["is_running"],
+            "last_error": _state["last_error"],
+        })
+
 
 # ---------------------------------------------------------------------------
 # Launch
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0", server_port=7860)
+    uvicorn.run(app, host="0.0.0.0", port=7860)

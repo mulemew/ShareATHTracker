@@ -508,13 +508,6 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
             # qfq price went negative due to heavy dividends – use hfq to compute
             gfl = _gain_from_low_hfq(stock.get('prefix', ''), stock.get('code', ''))
             stock['gain_from_low'] = gfl if gfl is not None else 0
-        elif len(closes) > 0:
-            # ATL is 0 or 999999 – fallback to daily kline min close
-            min_close = min(closes)
-            if min_close > 0:
-                stock['gain_from_low'] = round((current_close - min_close) / min_close * 100, 2)
-            else:
-                stock['gain_from_low'] = 0
         else:
             stock['gain_from_low'] = 0
 

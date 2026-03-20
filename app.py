@@ -29,6 +29,7 @@ KEEP_ALIVE_INTERVAL_SECONDS = 300
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
 CACHE_FILE = os.path.join(BASE_DIR, "historical_highs.json")
+RESULT_FILE = os.path.join(BASE_DIR, "new_high_stocks.json")
 
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
@@ -51,6 +52,7 @@ _state = {
     "last_update": "尚未更新",
     "is_running": False,
     "last_error": "",
+    "initial_scan_done": False,
 }
 
 
@@ -124,6 +126,7 @@ def run_scan() -> str:
         with _lock:
             _state["last_update"] = status
             _state["last_error"] = ""
+            _state["initial_scan_done"] = True
         return status
 
     except Exception as exc:
@@ -146,12 +149,13 @@ scheduler = BackgroundScheduler(daemon=True)
 
 
 def _scheduled_scan():
-    is_fresh = not os.path.exists(CACHE_FILE) or not os.path.exists(INDEX_FILE)
-    if not _is_trading_window() and not is_fresh:
+    with _lock:
+        initial_done = _state["initial_scan_done"]
+    if not _is_trading_window() and initial_done:
         log.info("非交易时段，跳过扫描")
         return
-    if is_fresh:
-        log.info("首次部署（缺少缓存或报告），执行完整扫描")
+    if not initial_done:
+        log.info("首次扫描尚未完成，继续执行")
     try:
         run_scan()
     except Exception:

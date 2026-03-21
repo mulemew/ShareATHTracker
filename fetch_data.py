@@ -239,10 +239,6 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
         hist = historical[code]
         name = rt.get('name', '')
 
-        # Exclude ST stocks
-        if 'ST' in name.upper() or 'st' in name:
-            continue
-
         # Exclude new stocks (IPO < 3 months, less than 3 monthly bars)
         if hist.get('month_count', 0) < 4:
             continue
@@ -787,30 +783,40 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
     return results
 
 # --- Step 6: Fetch industry & concept from Eastmoney ---
-# Non-meaningful board tags to filter out
+# Non-meaningful board tags to filter out (adapted for THS naming conventions)
 BOARD_BLACKLIST = {
     # --- 交易通道 / 指数成分 ---
     '融资融券', '深股通', '沪股通', '港股通', '富时罗素', '标准普尔', 'MSCI中国',
     'HS300_', '上证180_', '上证50_', '科创50', '北证50',
     '沪深300', '中证500', '中证1000', '中证2000', '创业板综', '深成500', '深证100R',
+    # --- THS specific index / misc (883xxx) ---
+    '同花顺全A(沪深)', '同花顺全A(沪深京)', '同花顺情绪指数',
+    '上证180', '上证50', '沪深300成份',
     # --- 盘面/时效标签 ---
     '最近多板', '东方财富热股', '昨日高振幅', '昨日涨停', '昨日连板',
     '昨日触板', '今日热门', '近期热门', '近端次新', '百元股',
     '昨日涨停_连板', '强势股', '超跌', '反包',
+    '昨日打板表现', '昨日打首板表现', '昨日非ST打板', '昨日非ST炸板',
+    '昨日炸板股', '近期新高', '近期强势', '百日新高', '创历史新高',
+    '龙虎榜指数', '沪股通成交前十', '深股通成交前十',
     # --- 财务特征 / 事件驱动(静态) ---
     '转债标的', '股权激励', '高送转', '送转填权', '定增破发',
     '预盈预增', '预亏预减', '资产重组', '举牌', '股权转让',
     '业绩爆雷', '扭亏为盈', '盈利预期好', '减持', '增持回购',
     '股东增持', '高管增持', '回购', '分红', '派息',
     '年报预增', '中报预增', '季报预增', '业绩预告',
+    '2025一季报预增', '2025年报预增', '2025中报预增',
     # --- 持仓 / 机构标签 ---
     '机构重仓', '基金重仓', '社保重仓', 'QFII重仓', '险资重仓',
-    '北向资金重仓', '券商重仓', '外资重仓',
+    '北向资金重仓', '券商重仓', '外资重仓', '社保新进',
     # --- 盘型 / 估值 / 价格标签 ---
     '大盘股', '中盘股', '小盘股', '微盘股', '次新股', '新股与次新股', 'ST股',
     '低价股', '高价股', '百元股', '破净股', '破发股',
     '高股息', '高市盈率', '低市盈率', '低估值', '高估值',
     '白马股', '蓝筹股', '绩优股', '壳资源',
+    '高贝塔值', '高ROE股',
+    # --- THS thematic index tags ---
+    '消费', '先进制造', '科技(TMT)',
     # --- 地域概念 ---
     '北京', '上海', '广东', '深圳', '浙江', '江苏', '山东', '四川', '湖北',
     '湖南', '福建', '安徽', '河南', '河北', '辽宁', '天津', '重庆',
@@ -823,81 +829,90 @@ CONCEPT_BLACKLIST_KEYWORDS = [
     'MSCI', '标普', '富时', '罗素',
     '省', '自治区', '直辖',
     '昨日', '今日', '近期', '重仓',
+    '同花顺', '龙虎榜', '打板',
 ]
 
 def fetch_stock_concepts(code):
-    """Fetch industry & concept tags from Eastmoney for a single stock code.
-    Returns (industry, concept_str, concept_codes) where concept_codes is a list
-    of board codes like ['BK0877', 'BK0714'] for precise matching against rankings.
+    """Fetch industry & concept tags from THS (同花顺) for a single stock code.
+    Uses d.10jqka.com.cn/v2/stockblock API which returns all board memberships
+    with real-time change_pct in a single JSONP call.
+    ID prefix convention:
+      881xxx = industry (行业), 884xxx = sub-industry (细分行业)
+      885xxx / 886xxx = concept (概念)
+      882xxx = region (地域), 883xxx = index/misc
+    Returns (industry, concept_str, concept_codes, concept_chg_map) where:
+      concept_codes: list of THS board IDs like ['885525', '885700']
+      concept_chg_map: dict {board_id_str: change_pct} for all returned boards
     """
-    url = (
-        'https://datacenter.eastmoney.com/securities/api/data/v1/get'
-        '?reportName=RPT_F10_CORETHEME_BOARDTYPE'
-        '&columns=SECURITY_CODE,BOARD_NAME,BOARD_TYPE,NEW_BOARD_CODE,IS_PRECISE,BOARD_RANK'
-        f'&filter=(SECURITY_CODE=%22{code}%22)'
-        '&pageSize=50'
-    )
+    url = f'https://d.10jqka.com.cn/v2/stockblock/hs_{code}/last.js'
     try:
         r = requests.get(url, timeout=TIMEOUT)
-        data = r.json()
-        if not data.get('success') or not data.get('result', {}).get('data'):
-            return None, None, []
+        txt = r.text
+        # Strip JSONP wrapper: quotebridge_v2_stockblock_hs_XXXXXX_last({...})
+        start = txt.index('(') + 1
+        end = txt.rindex(')')
+        data = json.loads(txt[start:end])
 
         industries = []
         concepts = []
         concept_codes = []
-        for item in data['result']['data']:
-            name = item.get('BOARD_NAME', '')
-            btype = item.get('BOARD_TYPE', '')
-            board_code = item.get('NEW_BOARD_CODE', '')
+        concept_chg_map = {}  # {board_id_str: change_pct}
+
+        for item in data.get('items', []):
+            bid = item.get('id', 0)
+            name = item.get('name', '')
+            chg_str = item.get('199112', '')
             if not name:
                 continue
-            # Skip blacklisted tags
-            if name in BOARD_BLACKLIST:
-                continue
-            # Skip tags that look like index/region boards
-            if btype == '板块':
-                continue
-            if btype == '行业':
-                industries.append(name)
-            else:
-                # Concept tag - additional filtering
+
+            prefix = str(bid)[:3]
+            chg = float(chg_str) if chg_str else 0.0
+            concept_chg_map[str(bid)] = chg
+
+            if prefix in ('881', '884'):
+                # Industry / sub-industry
+                if name not in BOARD_BLACKLIST and not any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
+                    industries.append(name)
+            elif prefix in ('885', '886'):
+                # Concept board
+                if name in BOARD_BLACKLIST:
+                    continue
                 if any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
                     continue
                 concepts.append(name)
-                concept_codes.append(board_code or '')
+                concept_codes.append(str(bid))
+            # 882 (region) and 883 (index/misc) are skipped
 
-        # Take top industry (most specific: last one is usually broadest, first is specific)
+        # Take first industry (884 sub-industry is more specific, 881 is broader)
         industry = industries[0] if industries else ''
-        # Pass all filtered concepts to assign_driving_concept for scoring & trimming
         concept_str = '/'.join(concepts) if concepts else ''
-        return industry, concept_str, concept_codes
+        return industry, concept_str, concept_codes, concept_chg_map
     except Exception as e:
-        return None, None, []
+        return None, None, [], {}
 
 
 def fetch_all_concepts(new_highs):
-    """Fetch industry & concept for all new-high stocks from Eastmoney."""
-    print(f"Fetching industry/concept from Eastmoney for {len(new_highs)} stocks...")
+    """Fetch industry & concept for all new-high stocks from THS (同花顺)."""
+    print(f"Fetching industry/concept from THS for {len(new_highs)} stocks...")
 
     def fetch_one(stock):
-        industry, concept, concept_codes = fetch_stock_concepts(stock['code'])
-        return stock['code'], industry, concept, concept_codes
+        industry, concept, concept_codes, concept_chg_map = fetch_stock_concepts(stock['code'])
+        return stock['code'], industry, concept, concept_codes, concept_chg_map
 
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [executor.submit(fetch_one, s) for s in new_highs]
         results = {}
         for f in as_completed(futures):
             try:
-                code, industry, concept, concept_codes = f.result()
-                results[code] = (industry, concept, concept_codes)
+                code, industry, concept, concept_codes, concept_chg_map = f.result()
+                results[code] = (industry, concept, concept_codes, concept_chg_map)
             except:
                 pass
 
     updated = 0
     for s in new_highs:
         if s['code'] in results:
-            ind, con, codes = results[s['code']]
+            ind, con, codes, chg_map = results[s['code']]
             if ind is not None:
                 s['industry'] = ind
                 updated += 1
@@ -905,6 +920,8 @@ def fetch_all_concepts(new_highs):
                 s['concept'] = con
             if codes:
                 s['_concept_codes'] = codes
+            if chg_map:
+                s['_concept_chg_map'] = chg_map
 
     print(f"  Updated industry/concept for {updated}/{len(new_highs)} stocks")
     return new_highs
@@ -1222,19 +1239,54 @@ def fetch_concept_board_rankings():
 def assign_driving_concept(new_highs):
     """For each stock, determine the most relevant 'driving concept' today
     using a composite score:
-      concept_score = board_rank_score × 0.5
-                    + peer_clustering   × 0.3
-                    + direction_match   × 0.2
+      concept_score = board_activity   × 0.5  (from THS change_pct)
+                    + peer_clustering  × 0.3
+                    + direction_match  × 0.2
+    THS per-stock API already provides change_pct for each board, so we use
+    that directly. Board rankings are derived from THS data aggregated across
+    all new-high stocks (no Eastmoney dependency).
     Also reorders and trims each stock's concept list to top 5 by this score.
     Adds 'driving_concept' and 'driving_concept_rank' to each stock.
     """
     print("Determining driving concept for each stock...")
 
-    # Fetch concept board rankings (by name and by code)
-    board_ranks_by_name, board_ranks_by_code = fetch_concept_board_rankings()
+    # --- Build board rankings from THS data across all stocks ---
+    # Collect all concept boards (885/886) with their change_pct from _concept_chg_map
+    ths_board_pool = {}  # {board_id_str: {'name': str, 'chg': float}}
+    # We need a reverse mapping: board_id -> name. Build from concept/concept_codes pairs.
+    board_id_to_name = {}
+    for s in new_highs:
+        tags = [t.strip() for t in (s.get('concept', '') or '').split('/') if t.strip()]
+        codes = s.get('_concept_codes', [])
+        chg_map = s.get('_concept_chg_map', {})
+        for i, tag in enumerate(tags):
+            if i < len(codes):
+                bid = codes[i]
+                board_id_to_name[bid] = tag
+        # Also pick up any 885/886 boards from chg_map not yet named
+        for bid_str, chg in chg_map.items():
+            prefix = bid_str[:3]
+            if prefix in ('885', '886') and bid_str not in ths_board_pool:
+                name = board_id_to_name.get(bid_str, '')
+                if name:
+                    ths_board_pool[bid_str] = {'name': name, 'chg': chg}
+
+    # Sort by change_pct descending to derive rank
+    sorted_boards = sorted(ths_board_pool.items(), key=lambda x: x[1]['chg'], reverse=True)
+    # Build lookup dicts: by_name and by_id
+    board_ranks_by_name = {}  # {name: {'rank': int, 'change_pct': float, 'id': str}}
+    board_ranks_by_id = {}    # {id_str: {'rank': int, 'change_pct': float, 'name': str}}
+    for rank, (bid, info) in enumerate(sorted_boards, 1):
+        board_ranks_by_name[info['name']] = {'rank': rank, 'change_pct': info['chg'], 'id': bid}
+        board_ranks_by_id[bid] = {'rank': rank, 'change_pct': info['chg'], 'name': info['name']}
+
     total_boards = max(len(board_ranks_by_name), 1)
-    # Max absolute change_pct across all boards — used to normalize activity score
-    max_abs_chg = max((abs(v['change_pct']) for v in board_ranks_by_name.values()), default=1.0) or 1.0
+    print(f"  Built THS board rankings: {len(board_ranks_by_name)} concept boards from new-high stocks")
+
+    # Compute max abs change_pct across all THS concept boards
+    all_chgs = [abs(info['chg']) for info in ths_board_pool.values()]
+    max_abs_chg = max(all_chgs) if all_chgs else 1.0
+    max_abs_chg = max_abs_chg or 1.0
 
     # Count concept frequency among new-high stocks (peer clustering)
     concept_peer_count = {}
@@ -1245,37 +1297,21 @@ def assign_driving_concept(new_highs):
                 concept_peer_count[tag] = concept_peer_count.get(tag, 0) + 1
     max_peer = max(concept_peer_count.values()) if concept_peer_count else 1
 
-    def _get_board_info(tag, concept_codes, tag_idx):
-        """Get board ranking info for a concept tag. Returns (rank, board_chg_pct, name) or None."""
-        # Method 1: Exact name match
-        if tag in board_ranks_by_name:
-            info = board_ranks_by_name[tag]
-            return info['rank'], info['change_pct'], tag
-        # Method 2: Exact board code match
+    def _get_ths_chg(tag, concept_codes, tag_idx, chg_map):
+        """Get change_pct for a concept tag from THS data (stored per-stock)."""
         if concept_codes and 0 <= tag_idx < len(concept_codes):
             bc = concept_codes[tag_idx]
-            if bc and bc in board_ranks_by_code:
-                info = board_ranks_by_code[bc]
-                return info['rank'], info['change_pct'], info['name']
+            if bc in chg_map:
+                return chg_map[bc]
         return None
 
-    def _score_concept(tag, tag_idx, concept_codes, stock_chg):
-        """Compute composite score for a concept tag relative to a stock.
-        Higher score = more relevant.
-        Component 1 (50%): Board activity — abs(change_pct) measures how "hot"
-            the board is regardless of direction. A board down 5% is as active
-            as one up 5%.
-        Component 2 (30%): Peer clustering — how many other new-high stocks
-            share this concept.
-        Component 3 (20%): Direction consistency — stock and board moving in
-            the same direction means stronger thematic relevance.
-        """
-        # --- Component 1: Board activity score (0~1) based on abs(change_pct) ---
-        board_info = _get_board_info(tag, concept_codes, tag_idx)
-        if board_info:
-            rank, board_chg, _ = board_info
-            # Normalize: abs(chg) / max_abs_chg → 0~1
-            activity_score = min(abs(board_chg) / max_abs_chg, 1.0) if max_abs_chg > 0 else 0.0
+    def _score_concept(tag, tag_idx, concept_codes, stock_chg, chg_map):
+        """Compute composite score for a concept tag relative to a stock."""
+        # --- Component 1: Board activity score (0~1) from THS change_pct ---
+        ths_chg = _get_ths_chg(tag, concept_codes, tag_idx, chg_map)
+        if ths_chg is not None:
+            activity_score = min(abs(ths_chg) / max_abs_chg, 1.0)
+            board_chg = ths_chg
         else:
             activity_score = 0.0
             board_chg = 0.0
@@ -1285,12 +1321,10 @@ def assign_driving_concept(new_highs):
         peer_score = peer / max_peer
 
         # --- Component 3: Direction consistency (0~1) ---
-        # Both positive or both negative → high; divergent → low
-        if board_info:
+        if ths_chg is not None:
             if (stock_chg >= 0 and board_chg >= 0) or (stock_chg < 0 and board_chg < 0):
                 dir_score = 1.0
             elif abs(stock_chg) < 0.5 or abs(board_chg) < 0.5:
-                # Minor move, not a clear divergence
                 dir_score = 0.6
             else:
                 dir_score = 0.2
@@ -1304,6 +1338,7 @@ def assign_driving_concept(new_highs):
     for s in new_highs:
         tags = [t.strip() for t in (s.get('concept', '') or '').split('/') if t.strip()]
         concept_codes = s.get('_concept_codes', [])
+        chg_map = s.get('_concept_chg_map', {})
         stock_chg = s.get('change_pct', 0) or 0
 
         if not tags and not concept_codes:
@@ -1314,10 +1349,10 @@ def assign_driving_concept(new_highs):
         # Score each concept tag
         scored_tags = []
         for i, tag in enumerate(tags):
-            score = _score_concept(tag, i, concept_codes, stock_chg)
-            board_info = _get_board_info(tag, concept_codes, i)
+            score = _score_concept(tag, i, concept_codes, stock_chg, chg_map)
+            ths_chg = _get_ths_chg(tag, concept_codes, i, chg_map)
             orig_code = concept_codes[i] if i < len(concept_codes) else ''
-            scored_tags.append((tag, score, board_info, orig_code))
+            scored_tags.append((tag, score, ths_chg, orig_code))
 
         # Sort by score descending
         scored_tags.sort(key=lambda x: x[1], reverse=True)
@@ -1329,53 +1364,45 @@ def assign_driving_concept(new_highs):
         # Reorder concept_codes to match new tag order
         s['_concept_codes'] = [t[3] for t in scored_tags[:5]]
 
-        # Store board change_pct for each kept concept (for frontend treemap)
-        # Format: "chg1/chg2/chg3..." aligned with concept tags
+        # Store board change_pct for each kept concept (from THS directly)
         board_chgs = []
-        for tag_name, _sc, binfo, _code in scored_tags[:5]:
-            board_chgs.append(str(round(binfo[1], 2)) if binfo else '')
+        for tag_name, _sc, ths_chg, _code in scored_tags[:5]:
+            if ths_chg is not None:
+                board_chgs.append(str(round(ths_chg, 2)))
+            else:
+                board_chgs.append('')
         s['concept_board_chg'] = '/'.join(board_chgs)
 
         # Driving concept = highest scoring tag
         if scored_tags:
-            best_tag, best_score, best_board_info, _best_code = scored_tags[0]
-            if best_board_info:
-                _, _, board_name = best_board_info
-                rank = best_board_info[0]
-                s['driving_concept'] = board_name
-                s['driving_concept_rank'] = rank
-            else:
-                s['driving_concept'] = best_tag
-                s['driving_concept_rank'] = -1
+            best_tag, best_score, best_ths_chg, best_code = scored_tags[0]
+            s['driving_concept'] = best_tag
+            # Use THS-derived rank
+            rank_info = board_ranks_by_name.get(best_tag)
+            s['driving_concept_rank'] = rank_info['rank'] if rank_info else -1
             scored_driving += 1
         else:
             s['driving_concept'] = s.get('industry', '')
             s['driving_concept_rank'] = -1
 
-    # Debug: count board matches and sample unmatched names
+    # Debug stats
     board_matched = 0
     board_unmatched = 0
-    unmatched_samples = set()
     for s in new_highs:
-        tags = (s.get('concept', '') or '').split('/')
         chgs = (s.get('concept_board_chg', '') or '').split('/')
-        for j, c in enumerate(chgs):
+        for c in chgs:
             if c and c != '':
                 board_matched += 1
             else:
                 board_unmatched += 1
-                if j < len(tags) and len(unmatched_samples) < 10:
-                    unmatched_samples.add(tags[j].strip())
 
     total = len(new_highs)
     print(f"  Driving concepts assigned: {scored_driving}/{total} "
-          f"(board rankings available: {len(board_ranks_by_name)}, "
-          f"peer concepts tracked: {len(concept_peer_count)}, "
+          f"(THS boards: {len(board_ranks_by_name)}, "
+          f"peer concepts: {len(concept_peer_count)}, "
           f"board_chg matched: {board_matched}, unmatched: {board_unmatched})")
-    if unmatched_samples:
-        print(f"  Sample unmatched concept names: {', '.join(list(unmatched_samples)[:10])}")
 
-    # Return board_ranks_by_name for frontend treemap direct lookup
+    # Return board_ranks for frontend treemap (keyed by name, with id and change_pct)
     return new_highs, board_ranks_by_name
 
 
@@ -1956,8 +1983,8 @@ def main():
     # Step 6: Extra metrics (ATH streaks, MA breaks, days since prev ATH)
     new_highs = add_extra_metrics(new_highs, daily_klines_cache)
 
-    # Step 7-10: Fetch Eastmoney data in parallel (concepts + turnover + announcements)
-    print("Fetching Eastmoney data (concepts, turnover, announcements) in parallel...")
+    # Step 7-10: Fetch data in parallel (THS concepts + EM turnover + EM announcements)
+    print("Fetching data (THS concepts, EM turnover, EM announcements) in parallel...")
     with ThreadPoolExecutor(max_workers=3) as executor:
         future_concepts = executor.submit(fetch_all_concepts, list(new_highs))
         future_turnover = executor.submit(fetch_free_float_turnover, list(new_highs))
@@ -1978,6 +2005,8 @@ def main():
             s['concept'] = concepts_map[code].get('concept', s.get('concept', ''))
             if concepts_map[code].get('_concept_codes'):
                 s['_concept_codes'] = concepts_map[code]['_concept_codes']
+            if concepts_map[code].get('_concept_chg_map'):
+                s['_concept_chg_map'] = concepts_map[code]['_concept_chg_map']
         if code in turnover_map:
             s['turnover'] = turnover_map[code].get('turnover', s.get('turnover', 0))
         if code in announcements_map:
@@ -1986,18 +2015,18 @@ def main():
     # Assign driving concept (depends on concepts being available)
     new_highs, board_ranks = assign_driving_concept(new_highs)
 
-    # Save board rankings for frontend treemap
-    # Keyed by BOTH board name AND board code for flexible lookup
+    # Save board rankings for frontend treemap (from THS data)
+    # Keyed by BOTH board name AND THS board ID for flexible frontend lookup
     board_ranks_file = os.path.join(os.path.dirname(__file__), 'board_ranks.json')
     board_ranks_output = {}
     for name, info in board_ranks.items():
         chg = round(info['change_pct'], 2)
         board_ranks_output[name] = chg
-        if info.get('code'):
-            board_ranks_output[info['code']] = chg
+        if info.get('id'):
+            board_ranks_output[info['id']] = chg
     with open(board_ranks_file, 'w') as f:
         json.dump(board_ranks_output, f, ensure_ascii=False, separators=(',', ':'))
-    print(f"  Board rankings saved: {len(board_ranks)} boards ({len(board_ranks_output)} keys incl. codes)")
+    print(f"  Board rankings saved (THS): {len(board_ranks)} boards ({len(board_ranks_output)} keys incl. IDs)")
 
     # Step 11: Fetch popularity rankings
     new_highs = fetch_popularity(new_highs)

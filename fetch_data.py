@@ -1243,26 +1243,29 @@ def fetch_concept_board_rankings():
 
 def fetch_ths_concept_heat():
     """Fetch concept board heat rankings from THS limit-up data API.
-    Returns dict {board_code: {'name': str, 'limit_up_num': int,
-      'continuous_num': int, 'days': int, 'change': float, 'high': str,
-      'heat_score': float}} keyed by THS board code (e.g. '885921').
-    Also returns a by-name lookup dict.
+    Fetches today's data AND the union of the last 10 trading days.
+    Returns (by_code, by_name, history_names) where:
+      by_code/by_name: today's heat data keyed by code/name
+      history_names: set of concept names that appeared on heat list in last 10 trading days
     heat_score is a composite: limit_up_num * 3 + continuous_num * 5 + min(days, 10)
     """
-    url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
+    base_url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
         'Referer': 'https://data.10jqka.com.cn/',
     }
     by_code = {}
     by_name = {}
+    history_names = set()  # union of concept names from last 10 trading days
+
+    # --- Fetch today's heat data ---
     try:
-        r = requests.get(url, timeout=15, headers=headers)
+        r = requests.get(base_url, timeout=15, headers=headers)
         data = r.json()
         boards = data.get('data', [])
         if not boards:
             print("  [WARN] THS concept heat: empty response")
-            return by_code, by_name
+            return by_code, by_name, history_names
 
         for b in boards:
             code = str(b.get('code', ''))
@@ -1272,7 +1275,6 @@ def fetch_ths_concept_heat():
             days = b.get('days', 0)
             chg = b.get('change', 0)
             high = b.get('high', '')
-            # Composite heat score: weight limit-up count, consecutive count, persistence
             heat_score = lu * 3 + cn * 5 + min(days, 10)
             info = {
                 'name': name, 'limit_up_num': lu, 'continuous_num': cn,
@@ -1282,6 +1284,7 @@ def fetch_ths_concept_heat():
                 by_code[code] = info
             if name:
                 by_name[name] = info
+                history_names.add(name)
 
         print(f"  THS concept heat: {len(boards)} boards "
               f"(top: {boards[0]['name']} LU={boards[0]['limit_up_num']} "
@@ -1289,26 +1292,55 @@ def fetch_ths_concept_heat():
     except Exception as e:
         print(f"  [WARN] THS concept heat fetch failed: {e}")
 
-    return by_code, by_name
+    # --- Fetch last 10 trading days to build history union ---
+    from datetime import date, timedelta
+    today = date.today()
+    fetched_days = 0
+    day_cursor = today - timedelta(days=1)
+    max_lookback = 20  # look back up to 20 calendar days to find 10 trading days
+
+    for _ in range(max_lookback):
+        if fetched_days >= 10:
+            break
+        # Skip weekends
+        if day_cursor.weekday() >= 5:
+            day_cursor -= timedelta(days=1)
+            continue
+        date_str = day_cursor.strftime('%Y%m%d')
+        try:
+            r = requests.get(f'{base_url}&date={date_str}', timeout=10, headers=headers)
+            data = r.json()
+            boards = data.get('data', [])
+            if boards:
+                for b in boards:
+                    name = b.get('name', '')
+                    if name:
+                        history_names.add(name)
+                fetched_days += 1
+        except Exception:
+            pass
+        day_cursor -= timedelta(days=1)
+
+    print(f"  THS heat history: {len(history_names)} unique concepts from {fetched_days}+1 days")
+
+    return by_code, by_name, history_names
 
 
 def assign_driving_concept(new_highs):
     """For each stock, determine the most relevant 'driving concept' today
-    using a composite score:
-      concept_score = theme_heat       × 0.35
-                    + peer_clustering  × 0.30
-                    + direction_match  × 0.20
-                    + board_activity   × 0.15
-    THS per-stock API provides change_pct; THS limit-up block_top API provides
-    theme heat (涨停强度). Board rankings are derived from THS data aggregated
-    across all new-high stocks.
-    Also reorders and trims each stock's concept list to top 5 by this score.
+    using a composite score (4 factors):
+      concept_score = recent_heat_presence × 0.35   (in top-20 heat list within last 10 trading days)
+                    + today_heat_score     × 0.30   (today's heat score if on today's list)
+                    + peer_clustering      × 0.20   (how many new-high stocks share this concept)
+                    + direction_match      × 0.15   (stock and board moving same direction)
+    THS block_top API provides heat rankings (today + last 10 days union).
+    Also reorders each stock's concept list by this score.
     Adds 'driving_concept' and 'driving_concept_rank' to each stock.
     """
     print("Determining driving concept for each stock...")
 
-    # --- Fetch THS concept heat rankings (涨停强度) ---
-    heat_by_code, heat_by_name = fetch_ths_concept_heat()
+    # --- Fetch THS concept heat rankings (涨停强度) + 10-day history ---
+    heat_by_code, heat_by_name, heat_history_names = fetch_ths_concept_heat()
     max_heat = max((v['heat_score'] for v in heat_by_code.values()), default=1.0) or 1.0
 
     # --- Build board rankings from THS data across all stocks ---
@@ -1344,11 +1376,6 @@ def assign_driving_concept(new_highs):
     total_boards = max(len(board_ranks_by_name), 1)
     print(f"  Built THS board rankings: {len(board_ranks_by_name)} concept boards from new-high stocks")
 
-    # Compute max abs change_pct across all THS concept boards
-    all_chgs = [abs(info['chg']) for info in ths_board_pool.values()]
-    max_abs_chg = max(all_chgs) if all_chgs else 1.0
-    max_abs_chg = max_abs_chg or 1.0
-
     # Count concept frequency among new-high stocks (peer clustering)
     concept_peer_count = {}
     for s in new_highs:
@@ -1368,31 +1395,33 @@ def assign_driving_concept(new_highs):
 
     def _score_concept(tag, tag_idx, concept_codes, stock_chg, chg_map):
         """Compute composite score for a concept tag relative to a stock.
-        Component 1 (35%): Theme heat — THS limit-up strength ranking.
-            Concepts on the heat list with many limit-up/consecutive stocks
-            are confirmed market themes today.
-        Component 2 (30%): Peer clustering — how many other new-high stocks
+        Component 1 (35%): Recent heat presence — whether this concept appeared
+            on THS top-20 heat list in the last 10 trading days (binary 0/1).
+        Component 2 (30%): Today heat score — if on today's heat list, normalized
+            heat_score; otherwise 0.
+        Component 3 (20%): Peer clustering — how many other new-high stocks
             share this concept.
-        Component 3 (20%): Direction consistency — stock and board moving in
+        Component 4 (15%): Direction consistency — stock and board moving in
             the same direction is a strong signal.
-        Component 4 (15%): Board activity — abs(change_pct). Active boards
-            (up or down) are more likely drivers than flat ones.
         """
         ths_chg = _get_ths_chg(tag, concept_codes, tag_idx, chg_map)
         bid = concept_codes[tag_idx] if concept_codes and 0 <= tag_idx < len(concept_codes) else ''
 
-        # --- Component 1: Theme heat (0~1) from THS limit-up rankings ---
+        # --- Component 1: Recent heat presence (0 or 1) ---
+        in_history = 1.0 if tag in heat_history_names else 0.0
+
+        # --- Component 2: Today heat score (0~1) ---
         heat_info = heat_by_name.get(tag) or heat_by_code.get(bid)
         if heat_info:
-            heat_score = min(heat_info['heat_score'] / max_heat, 1.0)
+            today_heat = min(heat_info['heat_score'] / max_heat, 1.0)
         else:
-            heat_score = 0.0
+            today_heat = 0.0
 
-        # --- Component 2: Peer clustering (0~1) ---
+        # --- Component 3: Peer clustering (0~1) ---
         peer = concept_peer_count.get(tag, 0)
         peer_score = peer / max_peer
 
-        # --- Component 3: Direction consistency (0~1) ---
+        # --- Component 4: Direction consistency (0~1) ---
         if ths_chg is not None:
             board_chg = ths_chg
             if (stock_chg >= 0 and board_chg >= 0) or (stock_chg < 0 and board_chg < 0):
@@ -1404,13 +1433,7 @@ def assign_driving_concept(new_highs):
         else:
             dir_score = 0.5
 
-        # --- Component 4: Board activity score (0~1) based on abs(change_pct) ---
-        if ths_chg is not None:
-            activity_score = min(abs(ths_chg) / max_abs_chg, 1.0)
-        else:
-            activity_score = 0.0
-
-        return heat_score * 0.35 + peer_score * 0.30 + dir_score * 0.20 + activity_score * 0.15
+        return in_history * 0.35 + today_heat * 0.30 + peer_score * 0.20 + dir_score * 0.15
 
     scored_driving = 0
 

@@ -342,7 +342,7 @@ function renderBoardPie(){
   const boards={};DATA.forEach(d=>{boards[d.board]=(boards[d.board]||0)+1});
   const pieData=Object.entries(boards).map(([k,v])=>({name:k,value:v}));
   const colorMap={'主板':C.cyan,'创业板':C.mag,'科创板':C.purple};
-  c.setOption({...eTheme,title:{text:'板块分布',left:'center',...eTheme.title},tooltip:{...eTheme.tooltip,trigger:'item',formatter:'{b}: {c}只 ({d}%)'},legend:{bottom:10,textStyle:{color:'#8888aa'}},series:[{type:'pie',radius:['42%','70%'],center:['50%','48%'],avoidLabelOverlap:true,itemStyle:{borderRadius:6,borderColor:'#0a0a1a',borderWidth:3},label:{color:'#e0e0ff',fontSize:12,formatter:'{b}\n{d}%'},emphasis:{label:{fontSize:14,fontWeight:700},itemStyle:{shadowBlur:20,shadowColor:'rgba(0,255,242,.3)'}},data:pieData.map(d=>({...d,itemStyle:{color:colorMap[d.name]||C.cyan}}))}]});
+  c.setOption({...eTheme,title:{text:'板块分布',left:'center',...eTheme.title},tooltip:{...eTheme.tooltip,trigger:'item',formatter:'{b}: {c}只 ({d}%)'},legend:{bottom:10,textStyle:{color:'#8888aa'}},series:[{type:'pie',radius:['42%','70%'],center:['50%','45%'],avoidLabelOverlap:true,itemStyle:{borderRadius:6,borderColor:'#0a0a1a',borderWidth:3},label:{show:true,position:'inside',color:'#fff',fontSize:12,fontWeight:700,formatter:'{b}\n{d}%',textShadowBlur:3,textShadowColor:'rgba(0,0,0,.6)'},emphasis:{label:{fontSize:14,fontWeight:700},itemStyle:{shadowBlur:20,shadowColor:'rgba(0,255,242,.3)'}},data:pieData.map(d=>({...d,itemStyle:{color:colorMap[d.name]||C.cyan}}))}]});
   return c;
 }
 

@@ -34,6 +34,12 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 .fp-dot::after{content:attr(data-label);position:absolute;right:20px;top:50%;transform:translateY(-50%);font-size:10px;letter-spacing:.5px;color:var(--text2);opacity:0;transition:opacity .2s;white-space:nowrap;pointer-events:none;font-family:'JetBrains Mono',monospace;background:rgba(10,10,26,.9);padding:2px 8px;border-radius:4px}
 .fp-dot:hover::after,.fp-dot.active::after{opacity:1}
 .fp-page-num{position:absolute;bottom:16px;right:40px;font-family:'JetBrains Mono',monospace;font-size:11px;color:rgba(255,255,255,.1);letter-spacing:2px}
+.quad-grid{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:0;position:relative;flex:1;min-height:0}
+.quad-grid::before,.quad-grid::after{content:'';position:absolute;z-index:2;pointer-events:none}
+.quad-grid::before{left:50%;top:8%;width:1px;height:84%;background:linear-gradient(to bottom,transparent,rgba(0,255,242,.12) 20%,rgba(0,255,242,.12) 80%,transparent)}
+.quad-grid::after{top:50%;left:8%;height:1px;width:84%;background:linear-gradient(to right,transparent,rgba(0,255,242,.12) 20%,rgba(0,255,242,.12) 80%,transparent)}
+.quad-grid>.card{border:none;border-radius:0;background:transparent;backdrop-filter:none}
+.quad-grid>.card:hover{box-shadow:none;border-color:transparent}
 .mono{font-family:'JetBrains Mono',monospace}
 .neon-border{border:1px solid rgba(0,255,242,.15);box-shadow:inset 0 0 30px rgba(0,255,242,.03)}
 .neon-glow{text-shadow:0 0 10px var(--cyan),0 0 40px rgba(0,255,242,.2)}
@@ -94,6 +100,9 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
   .fp-dot::after{display:none}
   .fp-page-num{display:none}
   .card{border-radius:8px}
+  .quad-grid{grid-template-columns:1fr;grid-template-rows:auto;gap:0.6rem}
+  .quad-grid::before,.quad-grid::after{display:none}
+  .quad-grid>.card{background:linear-gradient(135deg,rgba(15,15,42,.9),rgba(20,20,56,.7));border:1px solid rgba(0,255,242,.1);border-radius:8px}
   /* Chart containers need explicit height on mobile since grid won't size them */
   .fp-body .card{min-height:280px}
   /* KPI cards smaller */
@@ -180,25 +189,11 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
     <h2 class="text-2xl font-bold tracking-tight">分布概况 · 强度评估</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-green-500/20 to-transparent ml-4"></div>
   </div>
-  <div class="fp-body flex flex-col gap-3" style="min-height:0">
-    <div class="flex items-center gap-3 flex-shrink-0">
-      <div class="w-1 h-5 rounded-full" style="background:linear-gradient(to bottom,var(--purple),transparent)"></div>
-      <span class="text-sm font-semibold text-gray-400 tracking-wide">市值分布 · 强度评分</span>
-      <div class="flex-1 h-px bg-gradient-to-r from-purple-500/15 to-transparent ml-2"></div>
-    </div>
-    <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-3">
-      <div class="card p-3 flex"><div id="mcapDistChart" class="flex-1"></div></div>
-      <div class="card p-3 flex"><div id="strengthBarChart" class="flex-1"></div></div>
-    </div>
-    <div class="flex items-center gap-3 flex-shrink-0">
-      <div class="w-1 h-5 rounded-full" style="background:linear-gradient(to bottom,var(--cyan),transparent)"></div>
-      <span class="text-sm font-semibold text-gray-400 tracking-wide">概念频率 · 牛市动能</span>
-      <div class="flex-1 h-px bg-gradient-to-r from-cyan-500/15 to-transparent ml-2"></div>
-    </div>
-    <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-3">
-      <div class="card p-3 flex"><div id="conceptBarChart" class="flex-1"></div></div>
-      <div class="card p-3 flex"><div id="bubbleChart" class="flex-1"></div></div>
-    </div>
+  <div class="fp-body quad-grid">
+    <div class="card p-3 flex"><div id="mcapDistChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="strengthBarChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="conceptBarChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="bubbleChart" class="flex-1"></div></div>
   </div>
 </div>
 <div class="fp-page-num">02 / 04</div>
@@ -212,25 +207,11 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
     <h2 class="text-2xl font-bold tracking-tight">涨幅量价 · 风险矩阵</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-yellow-500/20 to-transparent ml-4"></div>
   </div>
-  <div class="fp-body flex flex-col gap-3" style="min-height:0">
-    <div class="flex items-center gap-3 flex-shrink-0">
-      <div class="w-1 h-5 rounded-full" style="background:linear-gradient(to bottom,var(--red),transparent)"></div>
-      <span class="text-sm font-semibold text-gray-400 tracking-wide">涨幅对比 · 量价关系</span>
-      <div class="flex-1 h-px bg-gradient-to-r from-red-500/15 to-transparent ml-2"></div>
-    </div>
-    <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-3">
-      <div class="card p-3 flex"><div id="gainCompareChart" class="flex-1"></div></div>
-      <div class="card p-3 flex"><div id="turnoverScatterChart" class="flex-1"></div></div>
-    </div>
-    <div class="flex items-center gap-3 flex-shrink-0">
-      <div class="w-1 h-5 rounded-full" style="background:linear-gradient(to bottom,var(--pink),transparent)"></div>
-      <span class="text-sm font-semibold text-gray-400 tracking-wide">均线偏离 · 风险收益矩阵</span>
-      <div class="flex-1 h-px bg-gradient-to-r from-pink-500/15 to-transparent ml-2"></div>
-    </div>
-    <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-3">
-      <div class="card p-3 flex"><div id="radarChart" class="flex-1"></div></div>
-      <div class="card p-3 flex"><div id="riskRewardChart" class="flex-1"></div></div>
-    </div>
+  <div class="fp-body quad-grid">
+    <div class="card p-3 flex"><div id="gainCompareChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="turnoverScatterChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="radarChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="riskRewardChart" class="flex-1"></div></div>
   </div>
 </div>
 <div class="fp-page-num">03 / 04</div>

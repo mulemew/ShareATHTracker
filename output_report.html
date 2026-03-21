@@ -106,111 +106,73 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
     </div>
   </div>
 </section>
-<!-- DASHBOARD KPI SECTION -->
+<!-- PAGE 1: DASHBOARD + CONCEPT HEAT + BOARD PIE -->
 <section class="fp-section section" id="dashboard" data-page="1">
-<div class="fp-inner">
-  <div class="fp-title flex items-center gap-3">
+<div class="fp-inner" style="padding-top:1.2rem;padding-bottom:1rem;gap:0">
+  <div class="fp-title flex items-center gap-3" style="margin-bottom:0.5rem">
     <div class="w-1 h-8 bg-gradient-to-b from-cyan-400 to-transparent rounded-full"></div>
     <h2 class="text-2xl font-bold tracking-tight">全景概览</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-cyan-400/20 to-transparent ml-4"></div>
   </div>
-  <div class="fp-body flex flex-col gap-6 justify-center" style="padding-top:2vh;padding-bottom:2vh">
-  <div class="grid grid-cols-2 md:grid-cols-5 gap-4" id="kpiCards">
-    <div class="card stat-card p-6 text-center" id="cycleKpiCard">
-      <div class="text-3xl mb-1" id="cycleIcon">◈</div>
-      <div class="text-3xl md:text-4xl font-black mono" id="cyclePhase">--</div>
-      <div class="text-xs text-gray-500 mt-1 mono" id="cycleCount"></div>
-      <div class="text-sm text-gray-400 mt-2">短线情绪周期</div>
+  <div class="fp-body flex flex-col gap-3" style="min-height:0">
+    <div class="flex-shrink-0">
+      <div class="grid grid-cols-2 md:grid-cols-5 gap-3" id="kpiCards">
+        <div class="card stat-card p-4 text-center" id="cycleKpiCard">
+          <div class="text-2xl mb-1" id="cycleIcon">◈</div>
+          <div class="text-2xl md:text-3xl font-black mono" id="cyclePhase">--</div>
+          <div class="text-xs text-gray-500 mt-1 mono" id="cycleCount"></div>
+          <div class="text-xs text-gray-400 mt-1">短线情绪周期</div>
+        </div>
+      </div>
+    </div>
+    <div class="flex-shrink-0 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2" id="secondaryStats"></div>
+    <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-3 gap-3">
+      <div class="card p-3 lg:col-span-2 flex"><div id="treemapChart" class="flex-1"></div></div>
+      <div class="card p-3 flex"><div id="boardPieChart" class="flex-1"></div></div>
     </div>
   </div>
-  <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3" id="secondaryStats">
-  </div>
-  </div>
 </div>
-<div class="fp-page-num">01 / 07</div>
+<div class="fp-page-num">01 / 04</div>
 </section>
 
-<!-- CHARTS: Concept Heat + Board Distribution -->
-<section class="fp-section section" id="chartsRow1a" data-page="2">
-<div class="fp-inner">
-  <div class="fp-title flex items-center gap-3">
-    <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--magenta),transparent)"></div>
-    <h2 class="text-2xl font-bold tracking-tight">题材概念热力 · 板块分布</h2>
-    <div class="flex-1 h-px bg-gradient-to-r from-purple-500/20 to-transparent ml-4"></div>
-  </div>
-  <div class="fp-body grid grid-cols-1 lg:grid-cols-3 gap-4">
-    <div class="card p-4 lg:col-span-2 flex"><div id="treemapChart" class="flex-1"></div></div>
-    <div class="card p-4 flex"><div id="boardPieChart" class="flex-1"></div></div>
-  </div>
-</div>
-<div class="fp-page-num">02 / 07</div>
-</section>
-
-<!-- CHARTS: Market Cap + Concept Frequency -->
-<section class="fp-section section" id="chartsRow1b" data-page="3">
-<div class="fp-inner">
-  <div class="fp-title flex items-center gap-3">
-    <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--purple),transparent)"></div>
-    <h2 class="text-2xl font-bold tracking-tight">市值分布 · 概念频率</h2>
-    <div class="flex-1 h-px bg-gradient-to-r from-purple-500/20 to-transparent ml-4"></div>
-  </div>
-  <div class="fp-body grid grid-cols-1 lg:grid-cols-2 gap-4">
-    <div class="card p-4 flex"><div id="mcapDistChart" class="flex-1"></div></div>
-    <div class="card p-4 flex"><div id="conceptBarChart" class="flex-1"></div></div>
-  </div>
-</div>
-<div class="fp-page-num">03 / 07</div>
-</section>
-
-<!-- CHARTS: Strength Bar + Bubble Scatter -->
-<section class="fp-section section" id="chartsRow2" data-page="4">
-<div class="fp-inner">
-  <div class="fp-title flex items-center gap-3">
+<!-- PAGE 2: MARKET CAP + CONCEPT BAR + STRENGTH + BUBBLE -->
+<section class="fp-section section" id="chartsPage2" data-page="2">
+<div class="fp-inner" style="padding-top:1.2rem;padding-bottom:1rem">
+  <div class="fp-title flex items-center gap-3" style="margin-bottom:0.5rem">
     <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--green),transparent)"></div>
-    <h2 class="text-2xl font-bold tracking-tight">强度评分 · 牛市动能</h2>
+    <h2 class="text-2xl font-bold tracking-tight">分布概况 · 强度评估</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-green-500/20 to-transparent ml-4"></div>
   </div>
-  <div class="fp-body grid grid-cols-1 lg:grid-cols-2 gap-4">
-    <div class="card p-4 flex"><div id="strengthBarChart" class="flex-1"></div></div>
-    <div class="card p-4 flex"><div id="bubbleChart" class="flex-1"></div></div>
+  <div class="fp-body grid grid-cols-2 grid-rows-2 gap-3" style="min-height:0">
+    <div class="card p-3 flex"><div id="mcapDistChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="strengthBarChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="conceptBarChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="bubbleChart" class="flex-1"></div></div>
   </div>
 </div>
-<div class="fp-page-num">04 / 07</div>
+<div class="fp-page-num">02 / 04</div>
 </section>
 
-<!-- CHARTS: Gain Comparison + Turnover vs Pullback -->
-<section class="fp-section section" id="chartsRow3" data-page="5">
-<div class="fp-inner">
-  <div class="fp-title flex items-center gap-3">
+<!-- PAGE 3: GAIN COMPARE + TURNOVER + RADAR + RISK/REWARD -->
+<section class="fp-section section" id="chartsPage3" data-page="3">
+<div class="fp-inner" style="padding-top:1.2rem;padding-bottom:1rem">
+  <div class="fp-title flex items-center gap-3" style="margin-bottom:0.5rem">
     <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--gold),transparent)"></div>
-    <h2 class="text-2xl font-bold tracking-tight">涨幅对比 · 量价关系</h2>
+    <h2 class="text-2xl font-bold tracking-tight">涨幅量价 · 风险矩阵</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-yellow-500/20 to-transparent ml-4"></div>
   </div>
-  <div class="fp-body grid grid-cols-1 lg:grid-cols-2 gap-4">
-    <div class="card p-4 flex"><div id="gainCompareChart" class="flex-1"></div></div>
-    <div class="card p-4 flex"><div id="turnoverScatterChart" class="flex-1"></div></div>
+  <div class="fp-body grid grid-cols-2 grid-rows-2 gap-3" style="min-height:0">
+    <div class="card p-3 flex"><div id="gainCompareChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="turnoverScatterChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="radarChart" class="flex-1"></div></div>
+    <div class="card p-3 flex"><div id="riskRewardChart" class="flex-1"></div></div>
   </div>
 </div>
-<div class="fp-page-num">05 / 07</div>
+<div class="fp-page-num">03 / 04</div>
 </section>
 
-<!-- CHARTS: Radar + Risk/Reward Matrix -->
-<section class="fp-section section" id="chartsRow4" data-page="6">
-<div class="fp-inner">
-  <div class="fp-title flex items-center gap-3">
-    <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--pink),transparent)"></div>
-    <h2 class="text-2xl font-bold tracking-tight">均线偏离 · 风险收益矩阵</h2>
-    <div class="flex-1 h-px bg-gradient-to-r from-pink-500/20 to-transparent ml-4"></div>
-  </div>
-  <div class="fp-body grid grid-cols-1 lg:grid-cols-2 gap-4">
-    <div class="card p-4 flex"><div id="radarChart" class="flex-1"></div></div>
-    <div class="card p-4 flex"><div id="riskRewardChart" class="flex-1"></div></div>
-  </div>
-</div>
-<div class="fp-page-num">06 / 07</div>
-</section>
-<!-- DATA TABLE SECTION -->
-<section class="fp-section fp-scroll section" id="tableSection" data-page="7">
+<!-- PAGE 4: DATA TABLE -->
+<section class="fp-section fp-scroll section" id="tableSection" data-page="4">
 <div class="fp-inner">
   <div class="fp-title flex items-center gap-3">
     <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--cyan),transparent)"></div>
@@ -239,7 +201,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
   </div>
   </div>
 </div>
-<div class="fp-page-num">07 / 07</div>
+<div class="fp-page-num">04 / 04</div>
 </section>
 
 <!-- FOOTER (inside last snap section) -->
@@ -249,12 +211,9 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 <nav class="fp-nav" id="fpNav">
   <div class="fp-dot active" data-idx="0" data-label="首页"></div>
   <div class="fp-dot" data-idx="1" data-label="概览"></div>
-  <div class="fp-dot" data-idx="2" data-label="热力"></div>
-  <div class="fp-dot" data-idx="3" data-label="分布"></div>
-  <div class="fp-dot" data-idx="4" data-label="强度"></div>
-  <div class="fp-dot" data-idx="5" data-label="涨幅"></div>
-  <div class="fp-dot" data-idx="6" data-label="矩阵"></div>
-  <div class="fp-dot" data-idx="7" data-label="数据"></div>
+  <div class="fp-dot" data-idx="2" data-label="分析"></div>
+  <div class="fp-dot" data-idx="3" data-label="矩阵"></div>
+  <div class="fp-dot" data-idx="4" data-label="数据"></div>
 </nav>
 <script>
 // ===== DATA (injected by generate_report.py) =====
@@ -290,11 +249,11 @@ function renderKPI(){
   const existingCards=el.querySelectorAll('.stat-card:not(#cycleKpiCard)');
   existingCards.forEach(c=>c.remove());
   el.insertAdjacentHTML('beforeend',kpis.map(k=>`
-    <div class="card stat-card p-6 text-center">
-      <div class="text-3xl mb-1" style="color:${k.color}">${k.icon}</div>
-      <div class="text-3xl md:text-4xl font-black mono" style="color:${k.color}">${k.value}</div>
+    <div class="card stat-card p-4 text-center">
+      <div class="text-2xl mb-1" style="color:${k.color}">${k.icon}</div>
+      <div class="text-2xl md:text-3xl font-black mono" style="color:${k.color}">${k.value}</div>
       <div class="text-xs text-gray-500 mt-1 mono">${k.unit}</div>
-      <div class="text-sm text-gray-400 mt-2">${k.label}</div>
+      <div class="text-xs text-gray-400 mt-1">${k.label}</div>
     </div>
   `).join(''));
 

@@ -789,16 +789,35 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
 # --- Step 6: Fetch industry & concept from Eastmoney ---
 # Non-meaningful board tags to filter out
 BOARD_BLACKLIST = {
-    '融资融券', '深股通', '沪股通', '富时罗素', '标准普尔', 'MSCI中国',
+    # --- 交易通道 / 指数成分 ---
+    '融资融券', '深股通', '沪股通', '港股通', '富时罗素', '标准普尔', 'MSCI中国',
+    'HS300_', '上证180_', '上证50_', '科创50', '北证50',
+    '沪深300', '中证500', '中证1000', '中证2000', '创业板综', '深成500', '深证100R',
+    # --- 盘面/时效标签 ---
     '最近多板', '东方财富热股', '昨日高振幅', '昨日涨停', '昨日连板',
-    '昨日触板', '今日热门', 'HS300_', '上证180_', '上证50_', '科创50',
-    '沪深300', '中证500', '中证1000', '转债标的', '股权激励',
-    '高送转', '次新股', '创业板综', '深成500', '深证100R',
-    '预盈预增', '预亏预减', '送转填权', '资产重组', '定增破发',
+    '昨日触板', '今日热门', '近期热门',
+    # --- 财务特征 / 事件驱动(静态) ---
+    '转债标的', '股权激励', '高送转', '送转填权', '定增破发',
+    '预盈预增', '预亏预减', '资产重组', '举牌', '股权转让',
+    '业绩爆雷', '扭亏为盈', '盈利预期好', '减持',
+    # --- 持仓 / 机构标签 ---
+    '机构重仓', '基金重仓', '社保重仓', 'QFII重仓', '险资重仓',
+    '北向资金重仓', '券商重仓',
+    # --- 盘型 / 估值标签 ---
+    '大盘股', '中盘股', '小盘股', '微盘股', '次新股', '新股与次新股', 'ST股',
+    '低价股', '高价股', '破净股', '高股息', '高市盈率', '低市盈率',
+    # --- 地域概念 ---
+    '北京', '上海', '广东', '深圳', '浙江', '江苏', '山东', '四川', '湖北',
+    '湖南', '福建', '安徽', '河南', '河北', '辽宁', '天津', '重庆',
+    '陕西', '云南', '广西', '江西', '吉林', '黑龙江', '贵州', '甘肃',
+    '内蒙古', '新疆', '海南', '宁夏', '青海', '西藏', '山西',
 }
 # Substrings to filter out from concept tags
-CONCEPT_BLACKLIST_KEYWORDS = ['板块', '指数', '成份', '上证', '深证', '中证',
-                               'MSCI', '标普', '富时', '央国企改革', '沪深']
+CONCEPT_BLACKLIST_KEYWORDS = [
+    '板块', '指数', '成份', '上证', '深证', '中证', '沪深',
+    'MSCI', '标普', '富时', '罗素',
+    '省', '自治区', '直辖',
+]
 
 def fetch_stock_concepts(code):
     """Fetch industry & concept tags from Eastmoney for a single stock code.
@@ -845,8 +864,8 @@ def fetch_stock_concepts(code):
 
         # Take top industry (most specific: last one is usually broadest, first is specific)
         industry = industries[0] if industries else ''
-        # Take top 3-5 concept tags
-        concept_str = '/'.join(concepts[:5]) if concepts else ''
+        # Pass all filtered concepts to assign_driving_concept for scoring & trimming
+        concept_str = '/'.join(concepts) if concepts else ''
         return industry, concept_str, concept_codes
     except Exception as e:
         return None, None, []
@@ -1179,90 +1198,133 @@ def fetch_concept_board_rankings():
 
 
 def assign_driving_concept(new_highs):
-    """For each stock, determine the most relevant 'driving concept' today.
-    Strategy (in priority order):
-      1. Match stock's concept board codes against global board rankings (precise)
-      2. Match stock's concept names against board ranking names (exact string match)
-      3. Fallback: among new-high stocks' concepts, pick the one with most peers
+    """For each stock, determine the most relevant 'driving concept' today
+    using a composite score:
+      concept_score = board_rank_score × 0.5
+                    + peer_clustering   × 0.3
+                    + direction_match   × 0.2
+    Also reorders and trims each stock's concept list to top 5 by this score.
     Adds 'driving_concept' and 'driving_concept_rank' to each stock.
     """
     print("Determining driving concept for each stock...")
 
     # Fetch concept board rankings (by name and by code)
     board_ranks_by_name, board_ranks_by_code = fetch_concept_board_rankings()
+    total_boards = max(len(board_ranks_by_name), 1)
+    # Max absolute change_pct across all boards — used to normalize activity score
+    max_abs_chg = max((abs(v['change_pct']) for v in board_ranks_by_name.values()), default=1.0) or 1.0
 
-    # Fallback: count concept frequency among new-high stocks
+    # Count concept frequency among new-high stocks (peer clustering)
     concept_peer_count = {}
-    concept_peer_gain = {}
     for s in new_highs:
         for tag in (s.get('concept', '') or '').split('/'):
             tag = tag.strip()
-            if not tag:
-                continue
-            concept_peer_count[tag] = concept_peer_count.get(tag, 0) + 1
-            concept_peer_gain.setdefault(tag, []).append(s.get('change_pct', 0))
+            if tag:
+                concept_peer_count[tag] = concept_peer_count.get(tag, 0) + 1
+    max_peer = max(concept_peer_count.values()) if concept_peer_count else 1
 
-    matched_by_code = 0
-    matched_by_name = 0
-    matched_by_peer = 0
+    def _get_board_info(tag, concept_codes, tag_idx):
+        """Get board ranking info for a concept tag. Returns (rank, board_chg_pct, name) or None."""
+        if tag in board_ranks_by_name:
+            info = board_ranks_by_name[tag]
+            return info['rank'], info['change_pct'], tag
+        if concept_codes and 0 <= tag_idx < len(concept_codes):
+            bc = concept_codes[tag_idx]
+            if bc in board_ranks_by_code:
+                info = board_ranks_by_code[bc]
+                return info['rank'], info['change_pct'], info['name']
+        # Substring match as last resort
+        for bname, binfo in board_ranks_by_name.items():
+            if tag in bname or bname in tag:
+                return binfo['rank'], binfo['change_pct'], bname
+        return None
+
+    def _score_concept(tag, tag_idx, concept_codes, stock_chg):
+        """Compute composite score for a concept tag relative to a stock.
+        Higher score = more relevant.
+        Component 1 (50%): Board activity — abs(change_pct) measures how "hot"
+            the board is regardless of direction. A board down 5% is as active
+            as one up 5%.
+        Component 2 (30%): Peer clustering — how many other new-high stocks
+            share this concept.
+        Component 3 (20%): Direction consistency — stock and board moving in
+            the same direction means stronger thematic relevance.
+        """
+        # --- Component 1: Board activity score (0~1) based on abs(change_pct) ---
+        board_info = _get_board_info(tag, concept_codes, tag_idx)
+        if board_info:
+            rank, board_chg, _ = board_info
+            # Normalize: abs(chg) / max_abs_chg → 0~1
+            activity_score = min(abs(board_chg) / max_abs_chg, 1.0) if max_abs_chg > 0 else 0.0
+        else:
+            activity_score = 0.0
+            board_chg = 0.0
+
+        # --- Component 2: Peer clustering (0~1) ---
+        peer = concept_peer_count.get(tag, 0)
+        peer_score = peer / max_peer
+
+        # --- Component 3: Direction consistency (0~1) ---
+        # Both positive or both negative → high; divergent → low
+        if board_info:
+            if (stock_chg >= 0 and board_chg >= 0) or (stock_chg < 0 and board_chg < 0):
+                dir_score = 1.0
+            elif abs(stock_chg) < 0.5 or abs(board_chg) < 0.5:
+                # Minor move, not a clear divergence
+                dir_score = 0.6
+            else:
+                dir_score = 0.2
+        else:
+            dir_score = 0.5
+
+        return activity_score * 0.5 + peer_score * 0.3 + dir_score * 0.2
+
+    scored_driving = 0
 
     for s in new_highs:
         tags = [t.strip() for t in (s.get('concept', '') or '').split('/') if t.strip()]
         concept_codes = s.get('_concept_codes', [])
+        stock_chg = s.get('change_pct', 0) or 0
 
         if not tags and not concept_codes:
             s['driving_concept'] = s.get('industry', '')
             s['driving_concept_rank'] = -1
             continue
 
-        # Method 1: Match by board code (most precise)
-        if board_ranks_by_code and concept_codes:
-            code_matches = []
-            for bc in concept_codes:
-                if bc in board_ranks_by_code:
-                    info = board_ranks_by_code[bc]
-                    code_matches.append((info['name'], info['rank'], info['change_pct']))
-            if code_matches:
-                best = min(code_matches, key=lambda x: x[1])
-                s['driving_concept'] = best[0]
-                s['driving_concept_rank'] = best[1]
-                matched_by_code += 1
-                continue
+        # Score each concept tag
+        scored_tags = []
+        for i, tag in enumerate(tags):
+            score = _score_concept(tag, i, concept_codes, stock_chg)
+            board_info = _get_board_info(tag, concept_codes, i)
+            scored_tags.append((tag, score, board_info))
 
-        # Method 2: Match by name against board rankings
-        if board_ranks_by_name and tags:
-            # Exact name match first
-            name_matches = [(t, board_ranks_by_name[t]['rank'], board_ranks_by_name[t]['change_pct'])
-                           for t in tags if t in board_ranks_by_name]
-            if not name_matches:
-                # Substring match as fallback
-                for t in tags:
-                    for bname, binfo in board_ranks_by_name.items():
-                        if t in bname or bname in t:
-                            name_matches.append((bname, binfo['rank'], binfo['change_pct']))
-            if name_matches:
-                best = min(name_matches, key=lambda x: x[1])
-                s['driving_concept'] = best[0]
-                s['driving_concept_rank'] = best[1]
-                matched_by_name += 1
-                continue
+        # Sort by score descending
+        scored_tags.sort(key=lambda x: x[1], reverse=True)
 
-        # Method 3: Fallback - pick concept with most new-high peers
-        if tags:
-            best_tag = max(tags, key=lambda t: (
-                concept_peer_count.get(t, 0),
-                sum(concept_peer_gain.get(t, [0])) / max(len(concept_peer_gain.get(t, [1])), 1)
-            ))
-            s['driving_concept'] = best_tag
-            s['driving_concept_rank'] = -1
-            matched_by_peer += 1
+        # Reorder and trim to top 5
+        tags = [t[0] for t in scored_tags[:5]]
+        s['concept'] = '/'.join(tags)
+
+        # Driving concept = highest scoring tag
+        if scored_tags:
+            best_tag, best_score, best_board_info = scored_tags[0]
+            if best_board_info:
+                _, _, board_name = best_board_info
+                rank = best_board_info[0]
+                s['driving_concept'] = board_name
+                s['driving_concept_rank'] = rank
+            else:
+                s['driving_concept'] = best_tag
+                s['driving_concept_rank'] = -1
+            scored_driving += 1
         else:
             s['driving_concept'] = s.get('industry', '')
             s['driving_concept_rank'] = -1
 
     total = len(new_highs)
-    print(f"  Driving concepts: {matched_by_code} by board code, {matched_by_name} by name, "
-          f"{matched_by_peer} by peer frequency, {total - matched_by_code - matched_by_name - matched_by_peer} unmatched")
+    print(f"  Driving concepts assigned: {scored_driving}/{total} "
+          f"(board rankings available: {len(board_ranks_by_name)}, "
+          f"peer concepts tracked: {len(concept_peer_count)})")
     return new_highs
 
 

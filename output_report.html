@@ -579,10 +579,12 @@ document.addEventListener('DOMContentLoaded',()=>{
   tip.className='news-tooltip';
   document.body.appendChild(tip);
   let hideTimer=null;
+  let activeTrigger=null;
 
   function show(trigger){
+    if(activeTrigger===trigger)return; // already showing this one
     clearTimeout(hideTimer);
-    // data-tip contains escaped HTML; decode it
+    activeTrigger=trigger;
     const raw=trigger.getAttribute('data-tip')||'';
     const decoded=raw.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&amp;/g,'&').replace(/&#39;/g,"'");
     tip.innerHTML=decoded;
@@ -590,7 +592,6 @@ document.addEventListener('DOMContentLoaded',()=>{
     const r=trigger.getBoundingClientRect();
     let left=r.left;
     let top=r.bottom+6;
-    // Keep within viewport
     const tw=tip.offsetWidth,th=tip.offsetHeight;
     if(left+tw>window.innerWidth-10) left=window.innerWidth-tw-10;
     if(left<10) left=10;
@@ -598,17 +599,29 @@ document.addEventListener('DOMContentLoaded',()=>{
     tip.style.left=left+'px';
     tip.style.top=top+'px';
   }
-  function scheduleHide(){hideTimer=setTimeout(()=>{tip.style.display='none'},200)}
+  function hide(){tip.style.display='none';activeTrigger=null}
+  function scheduleHide(){clearTimeout(hideTimer);hideTimer=setTimeout(hide,250)}
+  function cancelHide(){clearTimeout(hideTimer)}
 
   document.addEventListener('mouseover',e=>{
+    // Hovering inside the tooltip itself — keep alive
+    if(e.target.closest('.news-tooltip')){cancelHide();return}
     const t=e.target.closest('.news-tip-trigger');
     if(t){show(t);return}
-    if(e.target.closest('.news-tooltip'))clearTimeout(hideTimer);
+    // Mouse entered something else entirely — hide
+    if(activeTrigger)scheduleHide();
   });
   document.addEventListener('mouseout',e=>{
-    const t=e.target.closest('.news-tip-trigger');
-    if(t)scheduleHide();
-    if(e.target.closest('.news-tooltip'))scheduleHide();
+    if(e.target.closest('.news-tip-trigger')){
+      // Check if moving into the tooltip
+      if(e.relatedTarget&&(e.relatedTarget.closest('.news-tooltip')||e.relatedTarget.closest('.news-tip-trigger')===activeTrigger))return;
+      scheduleHide();
+    }
+    if(e.target.closest('.news-tooltip')){
+      // Check if moving back to the trigger
+      if(e.relatedTarget&&(e.relatedTarget.closest('.news-tip-trigger')===activeTrigger||e.relatedTarget.closest('.news-tooltip')))return;
+      scheduleHide();
+    }
   });
   tip.addEventListener('mouseover',()=>clearTimeout(hideTimer));
   tip.addEventListener('mouseout',()=>scheduleHide());

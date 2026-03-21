@@ -1397,11 +1397,11 @@ def assign_driving_concept(new_highs):
         """Compute composite score for a concept tag relative to a stock.
         Component 1 (35%): Recent heat presence — whether this concept appeared
             on THS top-20 heat list in the last 10 trading days (binary 0/1).
-        Component 2 (30%): Today heat score — if on today's heat list, normalized
+        Component 2 (25%): Today heat score — if on today's heat list, normalized
             heat_score; otherwise 0.
         Component 3 (20%): Peer clustering — how many other new-high stocks
             share this concept.
-        Component 4 (15%): Direction consistency — stock and board moving in
+        Component 4 (20%): Direction consistency — stock and board moving in
             the same direction is a strong signal.
         """
         ths_chg = _get_ths_chg(tag, concept_codes, tag_idx, chg_map)
@@ -1433,7 +1433,7 @@ def assign_driving_concept(new_highs):
         else:
             dir_score = 0.5
 
-        return in_history * 0.35 + today_heat * 0.30 + peer_score * 0.20 + dir_score * 0.15
+        return in_history * 0.35 + today_heat * 0.25 + peer_score * 0.20 + dir_score * 0.20
 
     scored_driving = 0
 

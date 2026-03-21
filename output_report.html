@@ -436,6 +436,7 @@ const TABLE_COLS=[
     const tip=tipParts.join('&#10;');
     return`<span class="mono" style="color:${clr};font-weight:700;cursor:help" title="${tip}">${v} ${arrow}</span>`;
   },sort:'num'},
+  {key:'change_pct',label:'涨跌%',fmt:v=>pct(v),sort:'num'},
   {key:'board',label:'市场分类',fmt:v=>boardTag(v)},
   {key:'industry',label:'行业'},
   {key:'concept',label:'核心概念',fmt:v=>{const s=String(v||'').replace(/[<>"&']/g,c=>({'<':'&lt;','>':'&gt;','"':'&quot;','&':'&amp;',"'":'&#39;'}[c]||c));return`<span style="font-size:11px;color:#aaa;max-width:180px;display:inline-block;overflow:hidden;text-overflow:ellipsis" title="${s}">${s}</span>`}},
@@ -443,7 +444,6 @@ const TABLE_COLS=[
   {key:'recent_announcements',label:'相关新闻及公告',fmt:v=>{if(!v||!v.length)return`<span style="color:#555">-</span>`;const esc=s=>String(s).replace(/[<>"&']/g,c=>({'<':'&lt;','>':'&gt;','"':'&quot;','&':'&amp;',"'":'&#39;'}[c]||c));const items=v.map(i=>typeof i==='string'?{text:i,url:''}:i);const firstText=esc(items[0].text);const tipHtml=items.map(i=>{const t=esc(i.text);return i.url?`<a href="${esc(i.url)}" target="_blank" rel="noopener" style="color:#7af;text-decoration:underline">${t}</a>`:`<span>${t}</span>`}).join('<br>');return`<span class="news-tip-trigger" style="font-size:11px;max-width:220px;display:inline-block;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border-bottom:1px dashed #555" data-tip="${esc(tipHtml)}">${firstText}</span>`}},
   {key:'today_high',label:'今日最高价',fmt:v=>`<span class="mono">${fmt(v)}</span>`},
   {key:'now_price',label:'收盘价',fmt:v=>`<span class="mono" style="font-weight:600">${fmt(v)}</span>`},
-  {key:'change_pct',label:'涨跌%',fmt:v=>pct(v),sort:'num'},
   {key:'pullback_pct',label:'新高回落%',fmt:v=>`<span class="mono" style="color:#00cc66">${fmt(v)}%</span>`,sort:'num'},
   {key:'turnover',label:'实际换手率%',fmt:v=>`<span class="mono">${fmt(v)}</span>`,sort:'num'},
   {key:'consecutive_new_high_days',label:'连续新高(比前一日)',fmt:v=>`<span class="mono" style="color:${C.cyan}">${v}天</span>`,sort:'num'},

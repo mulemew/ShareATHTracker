@@ -1236,19 +1236,75 @@ def fetch_concept_board_rankings():
     return by_name, by_code
 
 
+def fetch_ths_concept_heat():
+    """Fetch concept board heat rankings from THS limit-up data API.
+    Returns dict {board_code: {'name': str, 'limit_up_num': int,
+      'continuous_num': int, 'days': int, 'change': float, 'high': str,
+      'heat_score': float}} keyed by THS board code (e.g. '885921').
+    Also returns a by-name lookup dict.
+    heat_score is a composite: limit_up_num * 3 + continuous_num * 5 + min(days, 10)
+    """
+    url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        'Referer': 'https://data.10jqka.com.cn/',
+    }
+    by_code = {}
+    by_name = {}
+    try:
+        r = requests.get(url, timeout=15, headers=headers)
+        data = r.json()
+        boards = data.get('data', [])
+        if not boards:
+            print("  [WARN] THS concept heat: empty response")
+            return by_code, by_name
+
+        for b in boards:
+            code = str(b.get('code', ''))
+            name = b.get('name', '')
+            lu = b.get('limit_up_num', 0)
+            cn = b.get('continuous_plate_num', 0)
+            days = b.get('days', 0)
+            chg = b.get('change', 0)
+            high = b.get('high', '')
+            # Composite heat score: weight limit-up count, consecutive count, persistence
+            heat_score = lu * 3 + cn * 5 + min(days, 10)
+            info = {
+                'name': name, 'limit_up_num': lu, 'continuous_num': cn,
+                'days': days, 'change': chg, 'high': high, 'heat_score': heat_score,
+            }
+            if code:
+                by_code[code] = info
+            if name:
+                by_name[name] = info
+
+        print(f"  THS concept heat: {len(boards)} boards "
+              f"(top: {boards[0]['name']} LU={boards[0]['limit_up_num']} "
+              f"CN={boards[0]['continuous_plate_num']} days={boards[0]['days']})")
+    except Exception as e:
+        print(f"  [WARN] THS concept heat fetch failed: {e}")
+
+    return by_code, by_name
+
+
 def assign_driving_concept(new_highs):
     """For each stock, determine the most relevant 'driving concept' today
     using a composite score:
-      concept_score = board_activity   × 0.5  (from THS change_pct)
-                    + peer_clustering  × 0.3
-                    + direction_match  × 0.2
-    THS per-stock API already provides change_pct for each board, so we use
-    that directly. Board rankings are derived from THS data aggregated across
-    all new-high stocks (no Eastmoney dependency).
+      concept_score = theme_heat       × 0.35
+                    + peer_clustering  × 0.30
+                    + direction_match  × 0.20
+                    + board_activity   × 0.15
+    THS per-stock API provides change_pct; THS limit-up block_top API provides
+    theme heat (涨停强度). Board rankings are derived from THS data aggregated
+    across all new-high stocks.
     Also reorders and trims each stock's concept list to top 5 by this score.
     Adds 'driving_concept' and 'driving_concept_rank' to each stock.
     """
     print("Determining driving concept for each stock...")
+
+    # --- Fetch THS concept heat rankings (涨停强度) ---
+    heat_by_code, heat_by_name = fetch_ths_concept_heat()
+    max_heat = max((v['heat_score'] for v in heat_by_code.values()), default=1.0) or 1.0
 
     # --- Build board rankings from THS data across all stocks ---
     # Collect all concept boards (885/886) with their change_pct from _concept_chg_map
@@ -1306,15 +1362,26 @@ def assign_driving_concept(new_highs):
         return None
 
     def _score_concept(tag, tag_idx, concept_codes, stock_chg, chg_map):
-        """Compute composite score for a concept tag relative to a stock."""
-        # --- Component 1: Board activity score (0~1) from THS change_pct ---
+        """Compute composite score for a concept tag relative to a stock.
+        Component 1 (35%): Theme heat — THS limit-up strength ranking.
+            Concepts on the heat list with many limit-up/consecutive stocks
+            are confirmed market themes today.
+        Component 2 (30%): Peer clustering — how many other new-high stocks
+            share this concept.
+        Component 3 (20%): Direction consistency — stock and board moving in
+            the same direction is a strong signal.
+        Component 4 (15%): Board activity — abs(change_pct). Active boards
+            (up or down) are more likely drivers than flat ones.
+        """
         ths_chg = _get_ths_chg(tag, concept_codes, tag_idx, chg_map)
-        if ths_chg is not None:
-            activity_score = min(abs(ths_chg) / max_abs_chg, 1.0)
-            board_chg = ths_chg
+        bid = concept_codes[tag_idx] if concept_codes and 0 <= tag_idx < len(concept_codes) else ''
+
+        # --- Component 1: Theme heat (0~1) from THS limit-up rankings ---
+        heat_info = heat_by_name.get(tag) or heat_by_code.get(bid)
+        if heat_info:
+            heat_score = min(heat_info['heat_score'] / max_heat, 1.0)
         else:
-            activity_score = 0.0
-            board_chg = 0.0
+            heat_score = 0.0
 
         # --- Component 2: Peer clustering (0~1) ---
         peer = concept_peer_count.get(tag, 0)
@@ -1322,6 +1389,7 @@ def assign_driving_concept(new_highs):
 
         # --- Component 3: Direction consistency (0~1) ---
         if ths_chg is not None:
+            board_chg = ths_chg
             if (stock_chg >= 0 and board_chg >= 0) or (stock_chg < 0 and board_chg < 0):
                 dir_score = 1.0
             elif abs(stock_chg) < 0.5 or abs(board_chg) < 0.5:
@@ -1331,7 +1399,13 @@ def assign_driving_concept(new_highs):
         else:
             dir_score = 0.5
 
-        return activity_score * 0.5 + peer_score * 0.3 + dir_score * 0.2
+        # --- Component 4: Board activity score (0~1) based on abs(change_pct) ---
+        if ths_chg is not None:
+            activity_score = min(abs(ths_chg) / max_abs_chg, 1.0)
+        else:
+            activity_score = 0.0
+
+        return heat_score * 0.35 + peer_score * 0.30 + dir_score * 0.20 + activity_score * 0.15
 
     scored_driving = 0
 

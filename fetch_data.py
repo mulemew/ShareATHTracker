@@ -87,7 +87,7 @@ def fetch_monthly_kline(prefix, code, retries=2):
         try:
             r = requests.get(url, timeout=TIMEOUT)
             data = json.loads(r.text)
-            stock_data = data.get('data', {}).get(symbol, {})
+            stock_data = (data.get('data') or {}).get(symbol, {})
             klines = stock_data.get('qfqmonth') or stock_data.get('month')
             if not klines or len(klines) < 2:
                 return None
@@ -209,7 +209,7 @@ def fetch_daily_kline(prefix, code, days=60):
     try:
         r = requests.get(url, timeout=TIMEOUT)
         data = json.loads(r.text)
-        stock_data = data.get('data', {}).get(symbol, {})
+        stock_data = (data.get('data') or {}).get(symbol, {})
         klines = stock_data.get('qfqday') or stock_data.get('day')
         return klines
     except Exception:
@@ -428,7 +428,7 @@ def _fetch_hfq_monthly(prefix, code):
     try:
         r = requests.get(url, timeout=TIMEOUT)
         data = json.loads(r.text)
-        stock_data = data.get('data', {}).get(symbol, {})
+        stock_data = (data.get('data') or {}).get(symbol, {})
         klines = stock_data.get('hfqmonth') or stock_data.get('month')
         if not klines or len(klines) < 2:
             return None
@@ -1126,7 +1126,7 @@ def fetch_stock_announcements(new_highs, days=14):
             r = requests.get(ann_url, timeout=TIMEOUT,
                              headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
             data = r.json()
-            items = data.get('data', {}).get('list', [])
+            items = (data.get('data') or {}).get('list', [])
             for item in items:
                 title = item.get('title', '')
                 ann_date = item.get('notice_date', '')[:10]
@@ -1205,13 +1205,13 @@ def fetch_concept_board_rankings():
         try:
             r = requests.get(url, timeout=15)
             data = r.json()
-            items = data.get('data', {}).get('diff', [])
+            items = (data.get('data') or {}).get('diff', [])
             if isinstance(items, dict):
                 items = list(items.values())
             if not items:
                 break
             all_items.extend(items)
-            total = data.get('data', {}).get('total', 0)
+            total = (data.get('data') or {}).get('total', 0)
             if len(all_items) >= total:
                 break
         except Exception as e:
@@ -1582,7 +1582,7 @@ def _fetch_ths_stock_rank(code, today_str, yesterday_str, yesterday_rank_cached=
                 url2 = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
                         f'?con=index&act=getIndexData&stockCode={code}&date={yesterday_str}')
                 r2 = requests.get(url2, headers=headers, timeout=TIMEOUT)
-                info2 = r2.json().get('data', {}).get('stockInfo', {})
+                info2 = (r2.json().get('data') or {}).get('stockInfo', {})
                 yesterday_rank = int(info2.get('hotRank', 0))
                 if yesterday_rank > 0:
                     result['ths_rank_change'] = yesterday_rank - today_rank
@@ -1740,7 +1740,7 @@ def fetch_market_sentiment():
         url = f'https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={today_str}'
         r = requests.get(url, timeout=TIMEOUT, headers=headers)
         data = r.json()
-        pool = data.get('data', {}).get('pool', [])
+        pool = (data.get('data') or {}).get('pool', [])
         sentiment['limit_up'] = len(pool)
         # Count consecutive limit-up (连板: zbc >= 2)
         consecutive = [s for s in pool if s.get('zbc', 0) >= 2]
@@ -1753,7 +1753,7 @@ def fetch_market_sentiment():
         url = f'https://push2ex.eastmoney.com/getTopicDTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fund:asc&date={today_str}'
         r = requests.get(url, timeout=TIMEOUT, headers=headers)
         data = r.json()
-        pool = data.get('data', {}).get('pool', [])
+        pool = (data.get('data') or {}).get('pool', [])
         sentiment['limit_down'] = len(pool)
     except Exception as e:
         print(f"  [WARN] Failed to fetch limit-down pool: {e}")
@@ -1763,7 +1763,7 @@ def fetch_market_sentiment():
         url = f'https://push2ex.eastmoney.com/getTopicZBPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={today_str}'
         r = requests.get(url, timeout=TIMEOUT, headers=headers)
         data = r.json()
-        pool = data.get('data', {}).get('pool', [])
+        pool = (data.get('data') or {}).get('pool', [])
         sentiment['broken_limit_up'] = len(pool)
     except Exception as e:
         print(f"  [WARN] Failed to fetch broken limit-up pool: {e}")
@@ -1781,15 +1781,15 @@ def fetch_market_sentiment():
 
         # Total count
         r = requests.get(base_url, timeout=TIMEOUT, headers=headers)
-        total = r.json().get('data', {}).get('total', 0)
+        total = (r.json().get('data') or {}).get('total', 0)
 
         # Advance count (f3 > 0)
         r = requests.get(base_url + '&filter=(f3>0)', timeout=TIMEOUT, headers=headers)
-        advance = r.json().get('data', {}).get('total', 0)
+        advance = (r.json().get('data') or {}).get('total', 0)
 
         # Decline count (f3 < 0)
         r = requests.get(base_url + '&filter=(f3<0)', timeout=TIMEOUT, headers=headers)
-        decline = r.json().get('data', {}).get('total', 0)
+        decline = (r.json().get('data') or {}).get('total', 0)
 
         sentiment['advance'] = advance
         sentiment['decline'] = decline

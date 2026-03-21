@@ -26,6 +26,21 @@ TIMEOUT = 8
 # --- Module-level cache for stock code updates ---
 _last_code_update_date = None
 
+
+def _is_trading_session():
+    """Check if current time falls within A-share trading session.
+    Returns True only during active trading hours on a trading day.
+    After 15:05, returns False so we use daily-kline fallback (which is
+    equivalent to real-time data after close, and avoids edge-case issues).
+    """
+    from datetime import datetime, timezone, timedelta, time as dt_time
+    CST = timezone(timedelta(hours=8))
+    now = datetime.now(CST)
+    if now.weekday() >= 5:
+        return False
+    t = now.time()
+    return dt_time(9, 15) <= t <= dt_time(15, 5)
+
 # --- Step 0: Get all A-share stock codes ---
 def get_all_codes():
     """Get all A-share codes, categorized by board.
@@ -201,11 +216,16 @@ def fetch_daily_kline(prefix, code, days=60):
         return None
 
 # --- Step 4: Find new-high stocks and calculate metrics ---
-def find_new_high_stocks(historical, realtime, stock_list):
+def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
     """Find stocks that hit all-time high today.
     Two-pass approach:
       Pass 1: Use cached ATH for quick filtering (candidates)
       Pass 2: Re-fetch monthly klines for candidates to verify & update cache
+
+    When offline_mode=True (non-trading session), the realtime data from
+    easyquotation is stale (= last trading day).  In that case, daily kline's
+    LAST bar is the reference day; we exclude it from ATH calculation so the
+    comparison today_high > true_ath can succeed.
     """
     board_map = {c: b for _, c, b in stock_list}
     prefix_map = {c: p for p, c, _ in stock_list}
@@ -253,6 +273,17 @@ def find_new_high_stocks(historical, realtime, stock_list):
     from datetime import date
     today_str = date.today().strftime('%Y-%m-%d')
 
+    # If caller didn't explicitly set offline_mode, auto-detect:
+    # fetch a reference stock's daily kline and check if last bar = today.
+    # This handles holidays (weekday but market closed) automatically.
+    if not offline_mode:
+        ref_klines = fetch_daily_kline('sh', '000001', days=5)
+        if ref_klines and ref_klines[-1][0] < today_str:
+            offline_mode = True
+            print(f"  Auto-detected offline: last kline date={ref_klines[-1][0]}, today={today_str}")
+        elif not ref_klines:
+            print("  Warning: could not fetch reference kline for auto-detection")
+
     def verify_stock(item):
         code, rt, hist = item
         prefix = prefix_map.get(code, hist.get('prefix', 'sz'))
@@ -260,15 +291,21 @@ def find_new_high_stocks(historical, realtime, stock_list):
         # 1) Monthly kline (one request, returns both full ATH and excl-current-month ATH)
         fresh = fetch_monthly_kline(prefix, code)
 
-        # 2) Daily kline for recent 30 days → fill current month gap (exclude today)
+        # 2) Daily kline for recent 30 days → fill current month gap
         daily_ath = 0
         daily_ath_date = ''
         daily_klines = fetch_daily_kline(prefix, code, days=30)
         if daily_klines:
-            for k in daily_klines:
+            if offline_mode:
+                # Non-trading session: last bar IS our reference day.
+                # Exclude it so we compare its high against the ATH before it.
+                bars_to_scan = daily_klines[:-1]
+            else:
+                # Trading session: exclude today's bar by date string.
+                bars_to_scan = [k for k in daily_klines if k[0] < today_str]
+
+            for k in bars_to_scan:
                 try:
-                    if k[0] >= today_str:
-                        continue  # skip today
                     h = float(k[3])
                     if h > daily_ath:
                         daily_ath = h
@@ -1446,6 +1483,19 @@ def main():
         except Exception:
             history = []
 
+    # If sentiment data looks empty (non-trading day / API returned nothing),
+    # reuse the most recent valid record from history instead of recording junk.
+    sentiment_is_empty = (sentiment['limit_up'] == 0 and sentiment['advance'] == 0
+                          and sentiment['decline'] == 0)
+    if sentiment_is_empty and history:
+        last_valid = history[-1]
+        print(f"  Sentiment data empty (likely non-trading day), "
+              f"reusing last record from {last_valid.get('date')}")
+        sentiment['cycle_phase'] = last_valid.get('cycle_phase', '')
+        sentiment['limit_up'] = last_valid.get('limit_up', 0)
+        sentiment['limit_down'] = last_valid.get('limit_down', 0)
+        sentiment['advance_decline_ratio'] = last_valid.get('advance_decline_ratio', 0)
+
     # Count consecutive ice days from history (before today)
     ice_consecutive = 0
     if sentiment['cycle_phase'] == '冰点':
@@ -1471,19 +1521,20 @@ def main():
 
     print(f"  Consecutive ice days: {ice_consecutive}, display: {sentiment['display_phase']}")
 
-    # Append today's record to history (deduplicate by date)
-    history = [e for e in history if e.get('date') != today_date]
-    history.append({
-        'date': today_date,
-        'cycle_phase': sentiment['cycle_phase'],
-        'limit_up': sentiment['limit_up'],
-        'limit_down': sentiment['limit_down'],
-        'advance_decline_ratio': sentiment['advance_decline_ratio'],
-    })
-    # Keep last 60 days only
-    history = history[-60:]
-    with open(history_file, 'w') as f:
-        json.dump(history, f, ensure_ascii=False, indent=2)
+    # Only record to history if this is a valid trading-day record (not empty weekend data)
+    if not sentiment_is_empty:
+        history = [e for e in history if e.get('date') != today_date]
+        history.append({
+            'date': today_date,
+            'cycle_phase': sentiment['cycle_phase'],
+            'limit_up': sentiment['limit_up'],
+            'limit_down': sentiment['limit_down'],
+            'advance_decline_ratio': sentiment['advance_decline_ratio'],
+        })
+        # Keep last 60 days only
+        history = history[-60:]
+        with open(history_file, 'w') as f:
+            json.dump(history, f, ensure_ascii=False, indent=2)
 
     sentiment_file = os.path.join(_DIR, 'market_sentiment.json')
     with open(sentiment_file, 'w') as f:
@@ -1501,8 +1552,16 @@ def main():
     # Step 2: Real-time data
     realtime = get_realtime_data(stock_list)
 
+    # Detect trading session to choose comparison mode
+    trading_now = _is_trading_session()
+    offline_mode = not trading_now
+    if offline_mode:
+        print("*** Non-trading session detected: using last-trading-day fallback ***")
+    else:
+        print("Trading session active: using real-time data")
+
     # Step 3: Find new-high stocks
-    new_highs = find_new_high_stocks(historical, realtime, stock_list)
+    new_highs = find_new_high_stocks(historical, realtime, stock_list, offline_mode=offline_mode)
     print(f"\nFound {len(new_highs)} stocks hitting all-time highs today")
 
     if not new_highs:

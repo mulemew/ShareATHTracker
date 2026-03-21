@@ -34,32 +34,21 @@ def main():
     with open(TEMPLATE_FILE, 'r', encoding='utf-8') as f:
         html = f.read()
 
-    # 1. Replace DATA array
-    #    Match: const DATA=[...]; (the entire array, which may span multiple lines)
+    # 1. Replace DATA array (between placeholder markers)
     data_json = json.dumps(stocks, ensure_ascii=False, separators=(',', ':'))
     # Escape </ sequences to prevent premature </script> tag closure in HTML
     data_json = data_json.replace('</', '<\\/')
-    # Use lambda replacement to avoid re.sub interpreting backslash sequences
-    # (e.g. \n in JSON strings would otherwise become literal newlines)
-    replacement = f'const DATA={data_json};'
-    html = re.sub(
-        r'const DATA=\[.*?\];',
-        lambda m: replacement,
-        html,
-        count=1,
-        flags=re.DOTALL,
+    html = html.replace(
+        '/*__DATA__*/[]/*__DATA_END__*/',
+        f'/*__DATA__*/{data_json}/*__DATA_END__*/',
     )
 
     # 1b. Replace SENTIMENT object
     sentiment_json = json.dumps(sentiment, ensure_ascii=False, separators=(',', ':'))
     sentiment_json = sentiment_json.replace('</', '<\\/')
-    sentiment_replacement = f'const SENTIMENT={sentiment_json};'
-    html = re.sub(
-        r'const SENTIMENT=\{.*?\};',
-        lambda m: sentiment_replacement,
-        html,
-        count=1,
-        flags=re.DOTALL,
+    html = html.replace(
+        '/*__SENTIMENT__*/{}/*__SENTIMENT_END__*/',
+        f'/*__SENTIMENT__*/{sentiment_json}/*__SENTIMENT_END__*/',
     )
 
     # 1c. Replace BOARD_RANKS object (concept board rankings for treemap)
@@ -69,13 +58,9 @@ def main():
             board_ranks = json.load(f)
     board_ranks_json = json.dumps(board_ranks, ensure_ascii=False, separators=(',', ':'))
     board_ranks_json = board_ranks_json.replace('</', '<\\/')
-    board_ranks_replacement = f'const BOARD_RANKS={board_ranks_json};'
-    html = re.sub(
-        r'const BOARD_RANKS=\{.*?\};',
-        lambda m: board_ranks_replacement,
-        html,
-        count=1,
-        flags=re.DOTALL,
+    html = html.replace(
+        '/*__BOARD_RANKS__*/{}/*__BOARD_RANKS_END__*/',
+        f'/*__BOARD_RANKS__*/{board_ranks_json}/*__BOARD_RANKS_END__*/',
     )
 
     # 2. Update date/time in title and hero section

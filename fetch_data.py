@@ -12,19 +12,8 @@ import os
 import re
 import time
 
-# Patch requests.HTTPAdapter default pool size BEFORE any library imports.
-# HTTPAdapter.__init__ defaults pool_maxsize=10 at class definition time,
-# so we must override __init__ to change the default.
 import requests
 from requests.adapters import HTTPAdapter
-
-_orig_adapter_init = HTTPAdapter.__init__
-def _patched_adapter_init(self, pool_connections=50, pool_maxsize=100,
-                          max_retries=0, pool_block=False):
-    _orig_adapter_init(self, pool_connections=pool_connections,
-                       pool_maxsize=pool_maxsize, max_retries=max_retries,
-                       pool_block=pool_block)
-HTTPAdapter.__init__ = _patched_adapter_init
 
 import pandas as pd
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -35,10 +24,14 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 CACHE_FILE = os.path.join(_DIR, 'historical_highs.json')
 RESULT_FILE = os.path.join(_DIR, 'new_high_stocks.json')
 MAX_WORKERS = 30
+POOL_SIZE = 100
 TIMEOUT = 8
 
 # Shared session for our own requests
+_adapter = HTTPAdapter(pool_connections=MAX_WORKERS, pool_maxsize=MAX_WORKERS)
 requests_session = requests.Session()
+requests_session.mount("https://", _adapter)
+requests_session.mount("http://", _adapter)
 
 # --- Module-level cache for stock code updates ---
 _last_code_update_date = None
@@ -211,6 +204,10 @@ def get_realtime_data(stock_list):
     """Get real-time quotes for all stocks"""
     import easyquotation
     q = easyquotation.use('tencent')
+    # Enlarge easyquotation's connection pool to avoid "Connection pool is full" warnings
+    _eq_adapter = HTTPAdapter(pool_connections=POOL_SIZE, pool_maxsize=POOL_SIZE)
+    q._session.mount("https://", _eq_adapter)
+    q._session.mount("http://", _eq_adapter)
 
     codes = [c for _, c, _ in stock_list]
     print(f"Fetching real-time data for {len(codes)} stocks...")

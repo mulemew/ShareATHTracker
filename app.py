@@ -7,6 +7,8 @@ A股历史新高雷达 - Hugging Face Spaces (FastAPI) 入口
 
 import os
 import sys
+import hashlib
+import hmac
 
 import threading
 import traceback
@@ -27,10 +29,11 @@ SCAN_INTERVAL_SECONDS = 60
 KEEP_ALIVE_URL = "https://huggingface.co/spaces/kuailedubage/AShareATHTracker"
 KEEP_ALIVE_INTERVAL_SECONDS = 300
 
-# Cloudflare Pages deployment config
-CF_ACCOUNT_ID = "REDACTED"
-CF_API_TOKEN = "REDACTED"
-CF_PAGES_PROJECT = "iashare"
+# Cloudflare R2 deployment config
+R2_ENDPOINT = "https://REDACTED.r2.cloudflarestorage.com"
+R2_BUCKET = "ashare-ath-tracker"
+R2_ACCESS_KEY = "REDACTED"
+R2_SECRET_KEY = "REDACTED"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
@@ -105,33 +108,88 @@ def _is_trading_window() -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Cloudflare Pages deployment
+# Cloudflare R2 deployment (S3v4 signed PUT)
 # ---------------------------------------------------------------------------
-def deploy_to_cloudflare():
-    """Deploy index.html to Cloudflare Pages via Direct Upload API.
+def _sign_s3v4(method, url, headers, payload_hash, access_key, secret_key,
+               region="auto", service="s3"):
+    """Minimal AWS Signature V4 signer for a single request."""
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    host = parsed.hostname
+    path = parsed.path or "/"
+
+    now = datetime.now(timezone.utc)
+    date_stamp = now.strftime("%Y%m%d")
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    credential_scope = f"{date_stamp}/{region}/{service}/aws4_request"
+
+    headers_to_sign = {
+        "host": host,
+        "x-amz-content-sha256": payload_hash,
+        "x-amz-date": amz_date,
+    }
+    if "content-type" in {k.lower() for k in headers}:
+        for k, v in headers.items():
+            if k.lower() == "content-type":
+                headers_to_sign["content-type"] = v
+
+    signed_header_keys = sorted(headers_to_sign.keys())
+    signed_headers_str = ";".join(signed_header_keys)
+    canonical_headers = "".join(
+        f"{k}:{headers_to_sign[k]}\n" for k in signed_header_keys
+    )
+    canonical_request = (
+        f"{method}\n{path}\n\n{canonical_headers}\n"
+        f"{signed_headers_str}\n{payload_hash}"
+    )
+    cr_hash = hashlib.sha256(canonical_request.encode()).hexdigest()
+    string_to_sign = (
+        f"AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{cr_hash}"
+    )
+
+    def _hmac(key, msg):
+        return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+    k_date = _hmac(f"AWS4{secret_key}".encode(), date_stamp)
+    k_region = _hmac(k_date, region)
+    k_service = _hmac(k_region, service)
+    k_signing = _hmac(k_service, "aws4_request")
+    signature = hmac.new(k_signing, string_to_sign.encode(),
+                         hashlib.sha256).hexdigest()
+
+    auth = (f"AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, "
+            f"SignedHeaders={signed_headers_str}, Signature={signature}")
+
+    return {
+        "Authorization": auth,
+        "x-amz-content-sha256": payload_hash,
+        "x-amz-date": amz_date,
+    }
+
+
+def deploy_to_r2():
+    """Upload index.html to Cloudflare R2 bucket.
     Non-blocking — errors are logged but do not affect the scan pipeline."""
     if not os.path.exists(INDEX_FILE):
-        log.warning("Cloudflare deploy skipped: index.html not found")
+        log.warning("R2 deploy skipped: index.html not found")
         return
     try:
-        url = (f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}"
-               f"/pages/projects/{CF_PAGES_PROJECT}/deployments")
         with open(INDEX_FILE, "rb") as f:
-            resp = req_lib.post(
-                url,
-                headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
-                files={"index.html": ("index.html", f, "text/html")},
-                timeout=120,
-            )
-        data = resp.json()
-        if data.get("success"):
-            deploy_url = data.get("result", {}).get("url", "unknown")
-            log.info(f"Cloudflare Pages deployed: {deploy_url}")
+            content = f.read()
+        payload_hash = hashlib.sha256(content).hexdigest()
+        url = f"{R2_ENDPOINT}/{R2_BUCKET}/index.html"
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+        sig_headers = _sign_s3v4(
+            "PUT", url, headers, payload_hash, R2_ACCESS_KEY, R2_SECRET_KEY,
+        )
+        headers.update(sig_headers)
+        resp = req_lib.put(url, data=content, headers=headers, timeout=60)
+        if resp.status_code in (200, 201):
+            log.info("R2 deploy succeeded: index.html uploaded")
         else:
-            errors = data.get("errors", [])
-            log.error(f"Cloudflare Pages deploy failed: {errors}")
+            log.error(f"R2 deploy failed ({resp.status_code}): {resp.text[:200]}")
     except Exception as e:
-        log.error(f"Cloudflare Pages deploy error: {e}")
+        log.error(f"R2 deploy error: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -155,8 +213,8 @@ def run_scan() -> str:
         fetch_data.main()
         generate_report.main()
 
-        # Deploy to Cloudflare Pages
-        deploy_to_cloudflare()
+        # Deploy to Cloudflare R2
+        deploy_to_r2()
 
         now_str = _now_cst().strftime("%Y-%m-%d %H:%M:%S")
         status = f"最近更新: {now_str} CST {trading_note}"

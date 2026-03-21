@@ -1331,40 +1331,38 @@ def _fetch_ths_popularity_for_stocks(codes):
 
 
 def fetch_popularity(new_highs):
-    """Attach popularity rankings from Eastmoney and THS to new-high stocks."""
+    """Attach popularity rankings from Eastmoney (per-stock, primary) and THS (supplementary)."""
     print("Fetching popularity rankings ...")
-    em_data = {}
     ths_data = {}
 
     codes = [s['code'] for s in new_highs]
+    stock_pairs = [(s['prefix'], s['code']) for s in new_highs]
 
+    # Fetch EM per-stock + THS per-stock in parallel
     with ThreadPoolExecutor(max_workers=2) as executor:
-        f_em = executor.submit(_fetch_eastmoney_popularity)
         f_ths = executor.submit(_fetch_ths_popularity_for_stocks, codes)
+
+        # EM per-stock for ALL stocks (primary data source)
+        def fetch_all_em():
+            result = {}
+            with ThreadPoolExecutor(max_workers=10) as inner_ex:
+                futures = {inner_ex.submit(_fetch_em_stock_rank, p, c): c
+                           for p, c in stock_pairs}
+                for f in as_completed(futures):
+                    code = futures[f]
+                    try:
+                        res = f.result()
+                        if res:
+                            result[code] = res
+                    except Exception:
+                        pass
+            return result
+
+        f_em = executor.submit(fetch_all_em)
         em_data = f_em.result()
         ths_data = f_ths.result()
 
-    print(f"  Eastmoney top-100: {len(em_data)} stocks, THS per-stock: {len(ths_data)} stocks")
-
-    # Find stocks missing THS data (e.g. 科创板) → fallback to EM per-stock API
-    missing_ths = [(s['prefix'], s['code']) for s in new_highs
-                   if ths_data.get(s['code'], {}).get('ths_rank', 0) == 0]
-    if missing_ths:
-        print(f"  Fetching EM per-stock fallback for {len(missing_ths)} stocks without THS data...")
-        em_fallback = {}
-        with ThreadPoolExecutor(max_workers=10) as executor:
-            futures = {executor.submit(_fetch_em_stock_rank, p, c): c for p, c in missing_ths}
-            for f in as_completed(futures):
-                code = futures[f]
-                try:
-                    res = f.result()
-                    if res:
-                        em_fallback[code] = res
-                except Exception:
-                    pass
-        print(f"  EM fallback: got data for {len(em_fallback)} stocks")
-    else:
-        em_fallback = {}
+    print(f"  Eastmoney per-stock: {len(em_data)} stocks, THS per-stock: {len(ths_data)} stocks")
 
     matched = 0
     for stock in new_highs:
@@ -1372,32 +1370,25 @@ def fetch_popularity(new_highs):
         em = em_data.get(code, {})
         ths = ths_data.get(code, {})
 
+        # Primary: EM per-stock rank
+        stock['em_rank'] = em.get('em_rank', 0)
+        stock['em_rank_change'] = em.get('em_rank_change', 0)
+
+        # Supplementary: THS (for tooltip)
         stock['ths_rank'] = ths.get('ths_rank', 0)
         stock['ths_rank_change'] = ths.get('ths_rank_change', 0)
         stock['ths_hot_value'] = ths.get('ths_hot_value', '0')
         stock['ths_analysis'] = ths.get('ths_analysis', '')
-
-        # For EM rank: prefer bulk data, fallback to per-stock query
-        if em.get('em_rank', 0) > 0:
-            stock['em_rank'] = em['em_rank']
-            stock['em_rank_change'] = em.get('em_rank_change', 0)
-        elif code in em_fallback:
-            stock['em_rank'] = em_fallback[code].get('em_rank', 0)
-            stock['em_rank_change'] = em_fallback[code].get('em_rank_change', 0)
-        else:
-            stock['em_rank'] = 0
-            stock['em_rank_change'] = 0
 
         # Merge THS news into recent_announcements (news first, then existing announcements)
         ths_news = ths.get('ths_news', [])
         existing = stock.get('recent_announcements', [])
         stock['recent_announcements'] = ths_news + existing
 
-        # Composite: best rank from either platform (lower = hotter)
-        ranks = [r for r in [stock['em_rank'], stock['ths_rank']] if r > 0]
-        stock['popularity_rank'] = min(ranks) if ranks else 0
+        # Display rank = EM rank (primary)
+        stock['popularity_rank'] = stock['em_rank']
 
-        if ranks:
+        if stock['popularity_rank'] > 0:
             matched += 1
 
     print(f"  Matched {matched}/{len(new_highs)} new-high stocks with popularity data")

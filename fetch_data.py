@@ -1872,7 +1872,24 @@ def fetch_market_sentiment():
     except Exception as e:
         print(f"  [WARN] Failed to fetch advance/decline counts: {e}")
 
-    # 5. Detect cycle phase
+    # 5. Top heat theme from THS block_top
+    try:
+        ths_heat_url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
+        r = requests.get(ths_heat_url, timeout=10, headers=ths_headers)
+        heat_boards = r.json().get('data', [])
+        if heat_boards:
+            top = heat_boards[0]
+            lu = top.get('limit_up_num', 0)
+            cn = top.get('continuous_plate_num', 0)
+            days = top.get('days', 0)
+            heat_score = lu * 3 + cn * 5 + min(days, 10)
+            sentiment['top_heat_theme'] = top.get('name', '')
+            sentiment['top_heat_score'] = heat_score
+            sentiment['top_heat_detail'] = f"涨停{lu} 连板{cn} 持续{days}天"
+    except Exception as e:
+        print(f"  [WARN] Failed to fetch top heat theme: {e}")
+
+    # 6. Detect cycle phase
     phase, description = detect_market_cycle(sentiment)
     sentiment['cycle_phase'] = phase
     sentiment['cycle_description'] = description

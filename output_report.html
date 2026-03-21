@@ -110,7 +110,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
     <!-- Remaining filled by JS -->
   </div>
   <!-- Secondary stats row -->
-  <div class="grid grid-cols-2 md:grid-cols-4 gap-3" id="secondaryStats">
+  <div class="grid grid-cols-2 md:grid-cols-5 gap-3" id="secondaryStats">
     <!-- Filled by JS -->
   </div>
 </section>
@@ -253,12 +253,13 @@ function renderKPI(){
 
   const sec=[
     {label:'最多连续新高',value:maxConsec+'天',color:C.cyan},
+    {label:'最热题材',value:SENTIMENT.top_heat_theme||'-',color:C.red,tip:SENTIMENT.top_heat_detail||''},
     {label:'最热行业',value:topIndustry?topIndustry[0]:'',color:C.purple},
     {label:'平均换手率',value:avgTurnover+'%',color:C.pink},
     {label:'总市值',value:totalMcap+'亿',color:C.gold},
   ];
   document.getElementById('secondaryStats').innerHTML=sec.map(s=>`
-    <div class="card p-3 text-center">
+    <div class="card p-3 text-center"${s.tip?' title="'+s.tip+'"':''}>
       <div class="text-lg font-bold mono" style="color:${s.color}">${s.value}</div>
       <div class="text-xs text-gray-500 mt-1">${s.label}</div>
     </div>
@@ -437,6 +438,7 @@ const TABLE_COLS=[
     return`<span class="mono" style="color:${clr};font-weight:700;cursor:help" title="${tip}">${v} ${arrow}</span>`;
   },sort:'num'},
   {key:'change_pct',label:'涨跌%',fmt:v=>pct(v),sort:'num'},
+  {key:'strength_score',label:'综合强度',fmt:v=>{const clr=v>65?C.cyan:v>45?'#ff4444':C.mag;return `<span class="mono" style="color:${clr};font-weight:700">${fmt(v,1)}</span>`},sort:'num'},
   {key:'board',label:'市场分类',fmt:v=>boardTag(v)},
   {key:'industry',label:'行业'},
   {key:'concept',label:'核心概念',fmt:v=>{const s=String(v||'').replace(/[<>"&']/g,c=>({'<':'&lt;','>':'&gt;','"':'&quot;','&':'&amp;',"'":'&#39;'}[c]||c));return`<span style="font-size:11px;color:#aaa;max-width:180px;display:inline-block;overflow:hidden;text-overflow:ellipsis" title="${s}">${s}</span>`}},
@@ -460,7 +462,6 @@ const TABLE_COLS=[
   {key:'ipo_price',label:'发行价',fmt:v=>`<span class="mono">${fmt(v)}</span>`,sort:'num'},
   {key:'gain_from_low',label:'上市以来最大涨幅%',fmt:v=>`<span class="mono" style="color:#ff4444">${fmt(v,0)}%</span>`,sort:'num'},
   {key:'gain_since_924',label:'本轮牛市涨幅%',fmt:v=>pct(v),sort:'num'},
-  {key:'strength_score',label:'综合强度',fmt:v=>{const clr=v>65?C.cyan:v>45?'#ff4444':C.mag;return `<span class="mono" style="color:${clr};font-weight:700">${fmt(v,1)}</span>`},sort:'num'},
 ];
 
 let sortCol=null,sortDir=1,filterBoard='all',searchTerm='';

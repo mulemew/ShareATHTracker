@@ -13,10 +13,15 @@
 <style>
 :root{--bg:#0a0a1a;--bg2:#0f0f2a;--bg3:#141438;--cyan:#00fff2;--magenta:#ff00ff;--purple:#7b2ff7;--pink:#ff6bda;--gold:#ffd700;--green:#00cc66;--red:#ff4444;--text:#e0e0ff;--text2:#8888aa;--glow-cyan:0 0 20px rgba(0,255,242,.3);--glow-mag:0 0 20px rgba(255,0,255,.3);--glow-purple:0 0 20px rgba(123,47,247,.3)}
 *{margin:0;padding:0;box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-snap-type:y mandatory;height:100%;overflow-y:scroll}
-body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overflow-x:hidden;height:100%}
-.fp-section{height:100vh;scroll-snap-align:start;display:flex;flex-direction:column;overflow:hidden;position:relative}
-.fp-section.fp-scroll{overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch}
+html{height:100%;overflow:hidden}
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overflow:hidden;height:100%}
+.fp-section{height:100vh;display:flex;flex-direction:column;overflow:hidden;position:relative}
+.fp-section.fp-scroll{overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin;scrollbar-color:rgba(0,255,242,.15) transparent}
+.fp-section.fp-scroll::-webkit-scrollbar{width:6px}
+.fp-section.fp-scroll::-webkit-scrollbar-track{background:transparent}
+.fp-section.fp-scroll::-webkit-scrollbar-thumb{background:rgba(0,255,242,.15);border-radius:3px}
+.fp-wrapper{height:100vh;overflow:hidden;position:relative}
+.fp-track{transition:transform .8s cubic-bezier(.77,0,.175,1);will-change:transform}
 .fp-inner{flex:1;display:flex;flex-direction:column;max-width:80rem;width:100%;margin:0 auto;padding:2rem 2rem 1.5rem;min-height:0}
 .fp-title{flex-shrink:0;margin-bottom:1rem}
 .fp-body{flex:1;min-height:0}
@@ -86,6 +91,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 <div class="scanline"></div>
 
 <!-- HERO SECTION -->
+<div class="fp-wrapper" id="fpWrapper"><div class="fp-track" id="fpTrack">
 <section class="fp-section hero-bg flex flex-col items-center justify-center relative px-4" id="hero" data-page="0">
   <div class="absolute inset-0 overflow-hidden pointer-events-none">
     <div class="absolute w-96 h-96 rounded-full bg-purple-600/5 blur-3xl top-10 -left-20 float-anim"></div>
@@ -237,8 +243,8 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 <div class="fp-page-num">04 / 04</div>
 </section>
 
-<!-- FOOTER (inside last snap section) -->
-<div style="height:0;scroll-snap-align:none"></div>
+<!-- FOOTER (close track & wrapper) -->
+</div></div>
 
 <!-- DOT NAVIGATION -->
 <nav class="fp-nav" id="fpNav">
@@ -622,61 +628,92 @@ document.addEventListener('DOMContentLoaded',()=>{
   window.addEventListener('resize',()=>charts.forEach(c=>c&&c.resize()));
 
   // ===== FULLPAGE NAVIGATION =====
+  const fpTrack=document.getElementById('fpTrack');
   const fpSections=document.querySelectorAll('.fp-section');
   const fpDots=document.querySelectorAll('.fp-dot');
+  const totalPages=fpSections.length;
   let currentPage=0;
+  let isAnimating=false;
   const revealed=new Set();
+  const ANIM_DURATION=800; // match CSS transition
+
+  function goToPage(idx,instant){
+    if(idx<0||idx>=totalPages||idx===currentPage&&!instant)return;
+    if(isAnimating&&!instant)return;
+    isAnimating=true;
+    currentPage=idx;
+    if(instant){
+      fpTrack.style.transition='none';
+    }else{
+      fpTrack.style.transition='transform .8s cubic-bezier(.77,0,.175,1)';
+    }
+    fpTrack.style.transform=`translateY(-${idx*100}vh)`;
+    // Update dots
+    fpDots.forEach(d=>d.classList.toggle('active',+d.dataset.idx===idx));
+    // Update progress bar
+    const pb=document.getElementById('progressBar');
+    pb.style.transform=`scaleX(${totalPages>1?idx/(totalPages-1):0})`;
+    // Resize charts
+    setTimeout(()=>{charts.forEach(c=>c&&c.resize())},instant?50:400);
+    // Reveal animation
+    if(!revealed.has(idx)){
+      revealed.add(idx);
+      setTimeout(()=>revealPage(fpSections[idx]),instant?50:200);
+    }
+    // Unlock after animation
+    setTimeout(()=>{isAnimating=false;fpTrack.style.transition=''},instant?50:ANIM_DURATION+100);
+  }
 
   // Dot click navigation
   fpDots.forEach(dot=>{
-    dot.addEventListener('click',()=>{
-      const idx=+dot.dataset.idx;
-      if(fpSections[idx]){
-        fpSections[idx].scrollIntoView({behavior:'smooth'});
-      }
-    });
+    dot.addEventListener('click',()=>goToPage(+dot.dataset.idx));
   });
 
-  // Track active section with IntersectionObserver
-  const fpObserver=new IntersectionObserver((entries)=>{
-    entries.forEach(entry=>{
-      if(entry.isIntersecting && entry.intersectionRatio>0.4){
-        const idx=+entry.target.dataset.page;
-        if(!isNaN(idx)){
-          currentPage=idx;
-          fpDots.forEach(d=>{
-            d.classList.toggle('active',+d.dataset.idx===idx);
-          });
-          // Resize charts in this section
-          charts.forEach(c=>c&&c.resize());
-          // Trigger reveal animation
-          if(!revealed.has(idx)){
-            revealed.add(idx);
-            revealPage(entry.target);
-          }
-        }
-      }
-    });
-  },{threshold:[0.4,0.6]});
-  fpSections.forEach(s=>fpObserver.observe(s));
+  // Wheel event: intercept and go to next/prev page
+  document.addEventListener('wheel',(e)=>{
+    // If current page is scrollable (table), allow internal scroll unless at boundary
+    const section=fpSections[currentPage];
+    if(section&&section.classList.contains('fp-scroll')){
+      const st=section.scrollTop;
+      const sh=section.scrollHeight;
+      const ch=section.clientHeight;
+      // Scrolling down but not at bottom, or scrolling up but not at top → let it scroll inside
+      if(e.deltaY>0&&st+ch<sh-2){return}
+      if(e.deltaY<0&&st>2){return}
+    }
+    e.preventDefault();
+    if(isAnimating)return;
+    if(e.deltaY>0){
+      goToPage(currentPage+1);
+    }else if(e.deltaY<0){
+      goToPage(currentPage-1);
+    }
+  },{passive:false});
 
-  // Progress bar based on page index
-  const pb=document.getElementById('progressBar');
-  const updateProgress=()=>{
-    const total=fpSections.length-1;
-    pb.style.transform=`scaleX(${total>0?currentPage/total:0})`;
-  };
-
-  // Also track scroll position for progress bar
-  const scrollObserver=new IntersectionObserver((entries)=>{
-    entries.forEach(entry=>{
-      if(entry.isIntersecting){
-        const idx=+entry.target.dataset.page;
-        if(!isNaN(idx)){currentPage=idx;updateProgress()}
-      }
-    });
-  },{threshold:0.5});
-  fpSections.forEach(s=>scrollObserver.observe(s));
+  // Touch swipe support for mobile
+  let touchStartY=0;
+  let touchStartTime=0;
+  document.addEventListener('touchstart',(e)=>{
+    touchStartY=e.touches[0].clientY;
+    touchStartTime=Date.now();
+  },{passive:true});
+  document.addEventListener('touchend',(e)=>{
+    const dy=touchStartY-e.changedTouches[0].clientY;
+    const dt=Date.now()-touchStartTime;
+    // If current page is scrollable, check boundary
+    const section=fpSections[currentPage];
+    if(section&&section.classList.contains('fp-scroll')){
+      const st=section.scrollTop;
+      const sh=section.scrollHeight;
+      const ch=section.clientHeight;
+      if(dy>0&&st+ch<sh-2)return;
+      if(dy<0&&st>2)return;
+    }
+    if(Math.abs(dy)>50&&dt<600){
+      if(dy>0)goToPage(currentPage+1);
+      else goToPage(currentPage-1);
+    }
+  },{passive:true});
 
   // Reveal animation for a page
   function revealPage(section){
@@ -687,7 +724,6 @@ document.addEventListener('DOMContentLoaded',()=>{
           {opacity:0,y:30},
           {opacity:1,y:0,duration:0.6,stagger:0.06,ease:'power2.out'}
         );
-        // For section-level opacity
         if(section.classList.contains('section')){
           gsap.to(section,{opacity:1,y:0,duration:0.5,ease:'power2.out'});
         }
@@ -704,13 +740,10 @@ document.addEventListener('DOMContentLoaded',()=>{
   // Reveal hero immediately
   revealed.add(0);
 
-  // GSAP: register but don't use ScrollTrigger for main animations (we use IntersectionObserver)
+  // GSAP: register ScrollTrigger if available
   try{
-    if(typeof gsap!=='undefined'){
-      // Hero parallax still uses ScrollTrigger if available
-      if(typeof ScrollTrigger!=='undefined'){
-        gsap.registerPlugin(ScrollTrigger);
-      }
+    if(typeof gsap!=='undefined'&&typeof ScrollTrigger!=='undefined'){
+      gsap.registerPlugin(ScrollTrigger);
     }
   }catch(e){}
 
@@ -728,12 +761,10 @@ document.addEventListener('DOMContentLoaded',()=>{
   document.addEventListener('keydown',e=>{
     if(e.key==='ArrowDown'||e.key==='PageDown'){
       e.preventDefault();
-      const next=Math.min(currentPage+1,fpSections.length-1);
-      fpSections[next].scrollIntoView({behavior:'smooth'});
+      goToPage(currentPage+1);
     }else if(e.key==='ArrowUp'||e.key==='PageUp'){
       e.preventDefault();
-      const prev=Math.max(currentPage-1,0);
-      fpSections[prev].scrollIntoView({behavior:'smooth'});
+      goToPage(currentPage-1);
     }
   });
 });

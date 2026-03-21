@@ -10,6 +10,7 @@ fetch_data.py 只通过此模块访问数据，不直接调用任何具体数据
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 
 from datasources import MAX_WORKERS, logger
+from datasources import BATCH_TIMEOUT_LARGE, BATCH_TIMEOUT_MEDIUM, BATCH_TIMEOUT_SMALL, BATCH_TIMEOUT_MINI
 from datasources import tencent, ths, eastmoney, easyquotation_ds
 
 
@@ -53,7 +54,7 @@ def fetch_monthly_klines_batch(to_fetch):
             f = executor.submit(tencent.fetch_monthly_kline, prefix, code)
             futures[f] = (code, board)
         try:
-            for future in as_completed(futures, timeout=300):
+            for future in as_completed(futures, timeout=BATCH_TIMEOUT_LARGE):
                 code, board = futures[future]
                 done += 1
                 if done % 200 == 0:
@@ -64,9 +65,9 @@ def fetch_monthly_klines_batch(to_fetch):
                         res['board'] = board
                         results[code] = res
                 except Exception as e:
-                    logger.debug(f"Monthly kline failed for {code}: {e}")
+                    logger.warning(f"Monthly kline failed for {code}: {e}")
         except TimeoutError:
-            print(f"  [WARN] fetch_monthly_klines_batch timeout (300s): {done}/{total} completed")
+            print(f"  [WARN] fetch_monthly_klines_batch timeout ({BATCH_TIMEOUT_LARGE}s): {done}/{total} completed")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -94,16 +95,16 @@ def prefetch_daily_klines(stocks, days=250):
             for s in stocks
         }
         try:
-            for f in as_completed(futures, timeout=120):
+            for f in as_completed(futures, timeout=BATCH_TIMEOUT_SMALL):
                 code = futures[f]
                 try:
                     klines = f.result()
                     if klines:
                         cache[code] = klines
                 except Exception as e:
-                    logger.debug(f"Daily kline prefetch failed for {code}: {e}")
+                    logger.warning(f"Daily kline prefetch failed for {code}: {e}")
         except TimeoutError:
-            print(f"  [WARN] prefetch_daily_klines timeout (120s): {len(cache)}/{len(stocks)} fetched")
+            print(f"  [WARN] prefetch_daily_klines timeout ({BATCH_TIMEOUT_SMALL}s): {len(cache)}/{len(stocks)} fetched")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -156,14 +157,14 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False):
     with ThreadPoolExecutor(max_workers=20) as executor:
         futures = [executor.submit(_verify_one, c) for c in candidates]
         try:
-            for f in as_completed(futures, timeout=180):
+            for f in as_completed(futures, timeout=BATCH_TIMEOUT_MEDIUM):
                 try:
                     code, rt, hist, fresh, daily_ath, daily_ath_date = f.result()
                     results[code] = (rt, hist, fresh, daily_ath, daily_ath_date)
                 except Exception as e:
-                    logger.debug(f"Verify candidate failed: {e}")
+                    logger.warning(f"Verify candidate failed: {e}")
         except TimeoutError:
-            print(f"  [WARN] verify_candidates_batch timeout (180s): {len(results)}/{len(candidates)} verified")
+            print(f"  [WARN] verify_candidates_batch timeout ({BATCH_TIMEOUT_MEDIUM}s): {len(results)}/{len(candidates)} verified")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -200,14 +201,14 @@ def fetch_all_concepts_batch(stocks):
             for s in stocks
         }
         try:
-            for f in as_completed(futures, timeout=120):
+            for f in as_completed(futures, timeout=BATCH_TIMEOUT_SMALL):
                 code = futures[f]
                 try:
                     results[code] = f.result()
                 except Exception as e:
-                    logger.debug(f"THS concepts failed for {code}: {e}")
+                    logger.warning(f"THS concepts failed for {code}: {e}")
         except TimeoutError:
-            print(f"  [WARN] fetch_all_concepts_batch timeout (120s): {len(results)}/{len(stocks)} fetched")
+            print(f"  [WARN] fetch_all_concepts_batch timeout ({BATCH_TIMEOUT_SMALL}s): {len(results)}/{len(stocks)} fetched")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -254,15 +255,15 @@ def fetch_free_float_turnover_batch(stocks):
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [executor.submit(eastmoney.fetch_free_float_turnover_for_stock, s) for s in stocks]
         try:
-            for f in as_completed(futures, timeout=180):
+            for f in as_completed(futures, timeout=BATCH_TIMEOUT_MEDIUM):
                 try:
                     code, turnover = f.result()
                     if turnover is not None:
                         results[code] = turnover
                 except Exception as e:
-                    logger.debug(f"EM turnover failed: {e}")
+                    logger.warning(f"EM turnover failed: {e}")
         except TimeoutError:
-            print(f"  [WARN] fetch_free_float_turnover_batch timeout (180s): {len(results)}/{len(stocks)} fetched")
+            print(f"  [WARN] fetch_free_float_turnover_batch timeout ({BATCH_TIMEOUT_MEDIUM}s): {len(results)}/{len(stocks)} fetched")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -304,15 +305,15 @@ def fetch_announcements_batch(stocks, days=14):
             for s in to_fetch
         ]
         try:
-            for f in as_completed(futures, timeout=120):
+            for f in as_completed(futures, timeout=BATCH_TIMEOUT_SMALL):
                 try:
                     code, items = f.result()
                     cached[code] = items
                 except Exception as e:
-                    logger.debug(f"EM announcements failed: {e}")
+                    logger.warning(f"EM announcements failed: {e}")
         except TimeoutError:
             fetched = sum(1 for s in to_fetch if s['code'] in cached)
-            print(f"  [WARN] fetch_announcements_batch timeout (120s): {fetched}/{len(to_fetch)} fetched")
+            print(f"  [WARN] fetch_announcements_batch timeout ({BATCH_TIMEOUT_SMALL}s): {fetched}/{len(to_fetch)} fetched")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -348,17 +349,17 @@ def fetch_enrichment_parallel(stocks, ann_days=14):
         f_ann = executor.submit(fetch_announcements_batch, stocks, ann_days)
 
         try:
-            concepts_result = f_concepts.result(timeout=300)
+            concepts_result = f_concepts.result(timeout=BATCH_TIMEOUT_LARGE)
         except Exception as e:
             print(f"  [WARN] Concepts batch failed/timeout: {e}")
             concepts_result = {}
         try:
-            turnover_result = f_turnover.result(timeout=300)
+            turnover_result = f_turnover.result(timeout=BATCH_TIMEOUT_LARGE)
         except Exception as e:
             print(f"  [WARN] Turnover batch failed/timeout: {e}")
             turnover_result = {}
         try:
-            announcements_result = f_ann.result(timeout=300)
+            announcements_result = f_ann.result(timeout=BATCH_TIMEOUT_LARGE)
         except Exception as e:
             print(f"  [WARN] Announcements batch failed/timeout: {e}")
             announcements_result = {}
@@ -395,16 +396,16 @@ def fetch_popularity_batch(stocks):
                     for p, c in stock_pairs
                 }
                 try:
-                    for f in as_completed(futures, timeout=120):
+                    for f in as_completed(futures, timeout=BATCH_TIMEOUT_SMALL):
                         code = futures[f]
                         try:
                             res = f.result()
                             if res:
                                 result[code] = res
                         except Exception as e:
-                            logger.debug(f"EM stock rank failed for {code}: {e}")
+                            logger.warning(f"EM stock rank failed for {code}: {e}")
                 except TimeoutError:
-                    print(f"  [WARN] EM popularity timeout (120s): {len(result)}/{len(stock_pairs)} fetched")
+                    print(f"  [WARN] EM popularity timeout ({BATCH_TIMEOUT_SMALL}s): {len(result)}/{len(stock_pairs)} fetched")
                     for f in futures:
                         if not f.done():
                             f.cancel()
@@ -412,12 +413,12 @@ def fetch_popularity_batch(stocks):
 
         f_em = executor.submit(_fetch_all_em)
         try:
-            em_data = f_em.result(timeout=180)
+            em_data = f_em.result(timeout=BATCH_TIMEOUT_MEDIUM)
         except Exception as e:
             print(f"  [WARN] EM popularity batch failed/timeout: {e}")
             em_data = {}
         try:
-            ths_data = f_ths.result(timeout=180)
+            ths_data = f_ths.result(timeout=BATCH_TIMEOUT_MEDIUM)
         except Exception as e:
             print(f"  [WARN] THS popularity batch failed/timeout: {e}")
             ths_data = {}

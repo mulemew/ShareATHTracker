@@ -8,7 +8,7 @@
 import json
 import time
 
-from datasources import session, TIMEOUT
+from datasources import session, TIMEOUT, logger
 
 # Per-scan cache for hfq monthly klines
 _hfq_cache = {}
@@ -97,9 +97,11 @@ def fetch_daily_kline(prefix, code, days=60, retries=2):
             stock_data = (data.get('data') or {}).get(symbol, {})
             klines = stock_data.get('qfqday') or stock_data.get('day')
             return klines
-        except Exception:
+        except Exception as e:
             if attempt < retries - 1:
                 time.sleep(0.3)
+            else:
+                logger.warning(f"Daily kline failed for {symbol}: {e}")
     return None
 
 
@@ -140,7 +142,8 @@ def gain_from_low_hfq(prefix, code):
         if min_low <= 0 or current_close <= 0:
             return None
         return round((current_close - min_low) / min_low * 100, 2)
-    except Exception:
+    except Exception as e:
+        logger.warning(f"gain_from_low_hfq calc failed for {prefix}{code}: {e}")
         return None
 
 
@@ -151,5 +154,6 @@ def ipo_price_hfq(prefix, code):
         return None
     try:
         return float(klines[0][1])
-    except Exception:
+    except Exception as e:
+        logger.warning(f"ipo_price_hfq failed for {prefix}{code}: {e}")
         return None

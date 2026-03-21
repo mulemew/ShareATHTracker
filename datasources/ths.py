@@ -8,7 +8,7 @@
 import json
 import re
 
-from datasources import session, TIMEOUT, logger
+from datasources import session, TIMEOUT, logger, BATCH_TIMEOUT_MEDIUM, BATCH_TIMEOUT_MINI
 
 # --- Headers ---
 THS_HEADERS = {
@@ -204,8 +204,8 @@ def fetch_concept_heat():
                     if name:
                         history_names.add(name)
                 fetched_days += 1
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"THS heat history fetch failed for {date_str}: {e}")
         day_cursor -= timedelta(days=1)
 
     print(f"  THS heat history: {len(history_names)} unique concepts from {fetched_days}+1 days")
@@ -249,7 +249,8 @@ def fetch_stock_rank(code, today_str, yesterday_str, yesterday_rank_cached=None)
             if title:
                 news_items.append(f'[{cate}] {title}' if cate else title)
         result['ths_news'] = news_items
-    except Exception:
+    except Exception as e:
+        logger.warning(f"THS stock rank fetch failed for {code}: {e}")
         return result
 
     # Rank change
@@ -266,8 +267,8 @@ def fetch_stock_rank(code, today_str, yesterday_str, yesterday_rank_cached=None)
                 if yesterday_rank > 0:
                     result['ths_rank_change'] = yesterday_rank - today_rank
                     result['_yesterday_rank'] = yesterday_rank
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning(f"THS yesterday rank fetch failed for {code}: {e}")
 
     return result
 
@@ -309,7 +310,7 @@ def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
             for code in codes
         }
         try:
-            for f in as_completed(futures, timeout=180):
+            for f in as_completed(futures, timeout=BATCH_TIMEOUT_MEDIUM):
                 code = futures[f]
                 try:
                     res = f.result()
@@ -317,9 +318,9 @@ def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
                     if '_yesterday_rank' in res and code not in yd_cache:
                         yd_cache[code] = res['_yesterday_rank']
                 except Exception as e:
-                    logger.debug(f"THS stock rank failed for {code}: {e}")
+                    logger.warning(f"THS stock rank failed for {code}: {e}")
         except TimeoutError:
-            print(f"  [WARN] THS popularity timeout (180s): {len(result)}/{len(codes)} fetched")
+            print(f"  [WARN] THS popularity timeout ({BATCH_TIMEOUT_MEDIUM}s): {len(result)}/{len(codes)} fetched")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -367,23 +368,23 @@ def fetch_industry_ranking():
                     last_price = float(last_entry.split(',')[1])
                     chg_pct = (last_price - pre) / pre * 100
                     return (code, name, round(chg_pct, 2))
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"THS industry fetch failed for {code}: {e}")
         return None
 
     results = []
     with ThreadPoolExecutor(max_workers=15) as pool:
         futures = {pool.submit(_fetch_one, c): c for c in THS_INDUSTRY_CODES}
         try:
-            for f in as_completed(futures, timeout=90):
+            for f in as_completed(futures, timeout=BATCH_TIMEOUT_MINI):
                 try:
                     r = f.result()
                     if r:
                         results.append(r)
                 except Exception as e:
-                    logger.debug(f"THS industry fetch failed for {futures[f]}: {e}")
+                    logger.warning(f"THS industry fetch failed for {futures[f]}: {e}")
         except TimeoutError:
-            print(f"  [WARN] fetch_industry_ranking timeout (90s): {len(results)}/{len(THS_INDUSTRY_CODES)} fetched")
+            print(f"  [WARN] fetch_industry_ranking timeout ({BATCH_TIMEOUT_MINI}s): {len(results)}/{len(THS_INDUSTRY_CODES)} fetched")
             for f in futures:
                 if not f.done():
                     f.cancel()

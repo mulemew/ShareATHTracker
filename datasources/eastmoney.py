@@ -8,7 +8,7 @@
 import json
 import urllib.parse
 
-from datasources import session, TIMEOUT
+from datasources import session, TIMEOUT, logger
 
 EM_HEADERS = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
 
@@ -57,7 +57,8 @@ def fetch_free_float_turnover_for_stock(stock):
             return code, None
         eq_item = eq_data['result']['data'][0]
         circulating = eq_item.get('LISTED_A_SHARES') or eq_item.get('TOTAL_SHARES') or 0
-    except Exception:
+    except Exception as e:
+        logger.warning(f"EM equity fetch failed for {code}: {e}")
         return code, None
 
     if not circulating or circulating <= 0:
@@ -82,8 +83,8 @@ def fetch_free_float_turnover_for_stock(stock):
                 hold_num = holder.get('HOLD_NUM', 0) or 0
                 if ratio > 5:
                     major_shares += hold_num
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"EM holder fetch failed for {code}: {e}")
 
     # 3. Calculate actual free float and turnover
     actual_free_float = circulating - major_shares
@@ -131,7 +132,8 @@ def _fetch_em_news(code):
                 label = f'[{source}] {title}' if source else title
                 news_items.append({'date': dt, 'label': label, 'url': link})
         return news_items
-    except Exception:
+    except Exception as e:
+        logger.warning(f"EM news fetch failed for {code}: {e}")
         return []
 
 
@@ -168,8 +170,8 @@ def fetch_announcements_for_stock(stock, start_date, end_date):
                     'url': ann_link,
                 })
         announcements.sort(key=lambda x: (x['priority'], x['date']))
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"EM announcements fetch failed for {code}: {e}")
 
     # 2) News
     news = _fetch_em_news(code)
@@ -294,7 +296,8 @@ def fetch_stock_rank(prefix, code):
         first_rank = data[0].get('rank', 0)
         rank_change = first_rank - latest_rank
         return {'em_rank': latest_rank, 'em_rank_change': rank_change}
-    except Exception:
+    except Exception as e:
+        logger.warning(f"EM stock rank failed for {code}: {e}")
         return {}
 
 

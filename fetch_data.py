@@ -1715,12 +1715,19 @@ def fetch_popularity(new_highs):
 
 
 def fetch_market_sentiment():
-    """Fetch market sentiment indicators from Eastmoney APIs.
+    """Fetch market sentiment indicators.
+    Primary source: THS (同花顺) limit-up/down/broken/continuous pools.
+    Fallback: Eastmoney APIs if THS fails.
+    Advance/decline counts: Eastmoney only (THS has no direct API).
     Returns dict with limit-up/down stats, advance/decline counts, and cycle phase.
     """
     from datetime import date
     today_str = date.today().strftime('%Y%m%d')
-    headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
+    ths_headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'Referer': 'https://data.10jqka.com.cn/',
+    }
+    em_headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
     sentiment = {
         'limit_up': 0,
         'limit_down': 0,
@@ -1735,60 +1742,98 @@ def fetch_market_sentiment():
         'cycle_description': '',
     }
 
-    # 1. Limit-up pool (涨停)
+    # 1. Limit-up pool (涨停) — THS primary, Eastmoney fallback
     try:
-        url = f'https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={today_str}'
-        r = requests.get(url, timeout=TIMEOUT, headers=headers)
+        url = 'https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool/?page=1&limit=500&filter=HS'
+        r = requests.get(url, timeout=TIMEOUT, headers=ths_headers)
         data = r.json()
-        pool = (data.get('data') or {}).get('pool', [])
-        sentiment['limit_up'] = len(pool)
-        # Count consecutive limit-up (连板: zbc >= 2)
-        consecutive = [s for s in pool if s.get('zbc', 0) >= 2]
-        sentiment['consecutive_limit_up'] = len(consecutive)
+        items = (data.get('data') or {}).get('info', [])
+        if items:
+            sentiment['limit_up'] = len(items)
+            # Count consecutive: high_days contains e.g. "2天2板", "首板"
+            consecutive = [s for s in items if s.get('high_days', '首板') != '首板']
+            sentiment['consecutive_limit_up'] = len(consecutive)
+            print(f"  [THS] 涨停池: {len(items)}只, 连板: {len(consecutive)}只")
+        else:
+            raise ValueError("THS limit-up pool returned empty")
     except Exception as e:
-        print(f"  [WARN] Failed to fetch limit-up pool: {e}")
+        print(f"  [THS] 涨停池失败: {e}, 尝试东方财富...")
+        try:
+            url = f'https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={today_str}'
+            r = requests.get(url, timeout=TIMEOUT, headers=em_headers)
+            pool = (r.json().get('data') or {}).get('pool', [])
+            sentiment['limit_up'] = len(pool)
+            consecutive = [s for s in pool if s.get('zbc', 0) >= 2]
+            sentiment['consecutive_limit_up'] = len(consecutive)
+            print(f"  [EM fallback] 涨停池: {len(pool)}只, 连板: {len(consecutive)}只")
+        except Exception as e2:
+            print(f"  [WARN] 涨停池获取全部失败: {e2}")
 
-    # 2. Limit-down pool (跌停)
+    # 2. Limit-down pool (跌停) — THS primary, Eastmoney fallback
     try:
-        url = f'https://push2ex.eastmoney.com/getTopicDTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fund:asc&date={today_str}'
-        r = requests.get(url, timeout=TIMEOUT, headers=headers)
+        url = 'https://data.10jqka.com.cn/dataapi/limit_up/lower_limit_pool/?page=1&limit=500&filter=HS'
+        r = requests.get(url, timeout=TIMEOUT, headers=ths_headers)
         data = r.json()
-        pool = (data.get('data') or {}).get('pool', [])
-        sentiment['limit_down'] = len(pool)
+        items = (data.get('data') or {}).get('info', [])
+        if items is not None:
+            sentiment['limit_down'] = len(items)
+            print(f"  [THS] 跌停池: {len(items)}只")
+        else:
+            raise ValueError("THS limit-down pool returned None")
     except Exception as e:
-        print(f"  [WARN] Failed to fetch limit-down pool: {e}")
+        print(f"  [THS] 跌停池失败: {e}, 尝试东方财富...")
+        try:
+            url = f'https://push2ex.eastmoney.com/getTopicDTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fund:asc&date={today_str}'
+            r = requests.get(url, timeout=TIMEOUT, headers=em_headers)
+            pool = (r.json().get('data') or {}).get('pool', [])
+            sentiment['limit_down'] = len(pool)
+            print(f"  [EM fallback] 跌停池: {len(pool)}只")
+        except Exception as e2:
+            print(f"  [WARN] 跌停池获取全部失败: {e2}")
 
-    # 3. Broken limit-up pool (炸板)
+    # 3. Broken limit-up pool (炸板) — THS primary, Eastmoney fallback
     try:
-        url = f'https://push2ex.eastmoney.com/getTopicZBPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={today_str}'
-        r = requests.get(url, timeout=TIMEOUT, headers=headers)
+        url = 'https://data.10jqka.com.cn/dataapi/limit_up/open_limit_pool/?page=1&limit=500&filter=HS'
+        r = requests.get(url, timeout=TIMEOUT, headers=ths_headers)
         data = r.json()
-        pool = (data.get('data') or {}).get('pool', [])
-        sentiment['broken_limit_up'] = len(pool)
+        items = (data.get('data') or {}).get('info', [])
+        if items is not None:
+            sentiment['broken_limit_up'] = len(items)
+            print(f"  [THS] 炸板池: {len(items)}只")
+        else:
+            raise ValueError("THS broken pool returned None")
     except Exception as e:
-        print(f"  [WARN] Failed to fetch broken limit-up pool: {e}")
+        print(f"  [THS] 炸板池失败: {e}, 尝试东方财富...")
+        try:
+            url = f'https://push2ex.eastmoney.com/getTopicZBPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={today_str}'
+            r = requests.get(url, timeout=TIMEOUT, headers=em_headers)
+            pool = (r.json().get('data') or {}).get('pool', [])
+            sentiment['broken_limit_up'] = len(pool)
+            print(f"  [EM fallback] 炸板池: {len(pool)}只")
+        except Exception as e2:
+            print(f"  [WARN] 炸板池获取全部失败: {e2}")
 
     # Calculate broken rate
     total_attempted = sentiment['limit_up'] + sentiment['broken_limit_up']
     if total_attempted > 0:
         sentiment['broken_rate'] = round(sentiment['broken_limit_up'] / total_attempted * 100, 1)
 
-    # 4. Advance/Decline counts
+    # 4. Advance/Decline counts (Eastmoney only)
     try:
         base_url = ('https://push2.eastmoney.com/api/qt/clist/get'
                     '?pn=1&pz=1&po=1&np=1&fltt=2&invt=2&fid=f3'
                     '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f3')
 
         # Total count
-        r = requests.get(base_url, timeout=TIMEOUT, headers=headers)
+        r = requests.get(base_url, timeout=TIMEOUT, headers=em_headers)
         total = (r.json().get('data') or {}).get('total', 0)
 
         # Advance count (f3 > 0)
-        r = requests.get(base_url + '&filter=(f3>0)', timeout=TIMEOUT, headers=headers)
+        r = requests.get(base_url + '&filter=(f3>0)', timeout=TIMEOUT, headers=em_headers)
         advance = (r.json().get('data') or {}).get('total', 0)
 
         # Decline count (f3 < 0)
-        r = requests.get(base_url + '&filter=(f3<0)', timeout=TIMEOUT, headers=headers)
+        r = requests.get(base_url + '&filter=(f3<0)', timeout=TIMEOUT, headers=em_headers)
         decline = (r.json().get('data') or {}).get('total', 0)
 
         sentiment['advance'] = advance

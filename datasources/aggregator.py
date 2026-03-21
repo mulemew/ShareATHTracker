@@ -7,9 +7,9 @@ fetch_data.py 只通过此模块访问数据，不直接调用任何具体数据
 新增数据源时只需：1) 创建新的 datasources/xxx.py  2) 在此文件中接入调用。
 """
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 
-from datasources import MAX_WORKERS
+from datasources import MAX_WORKERS, logger
 from datasources import tencent, ths, eastmoney, easyquotation_ds
 
 
@@ -52,18 +52,24 @@ def fetch_monthly_klines_batch(to_fetch):
         for prefix, code, board in to_fetch:
             f = executor.submit(tencent.fetch_monthly_kline, prefix, code)
             futures[f] = (code, board)
-        for future in as_completed(futures):
-            code, board = futures[future]
-            done += 1
-            if done % 200 == 0:
-                print(f"  Progress: {done}/{total}")
-            try:
-                res = future.result()
-                if res:
-                    res['board'] = board
-                    results[code] = res
-            except Exception:
-                pass
+        try:
+            for future in as_completed(futures, timeout=300):
+                code, board = futures[future]
+                done += 1
+                if done % 200 == 0:
+                    print(f"  Progress: {done}/{total}")
+                try:
+                    res = future.result()
+                    if res:
+                        res['board'] = board
+                        results[code] = res
+                except Exception as e:
+                    logger.debug(f"Monthly kline failed for {code}: {e}")
+        except TimeoutError:
+            print(f"  [WARN] fetch_monthly_klines_batch timeout (300s): {done}/{total} completed")
+            for f in futures:
+                if not f.done():
+                    f.cancel()
     return results
 
 
@@ -87,14 +93,20 @@ def prefetch_daily_klines(stocks, days=250):
             executor.submit(tencent.fetch_daily_kline, s['prefix'], s['code'], days): s['code']
             for s in stocks
         }
-        for f in as_completed(futures):
-            code = futures[f]
-            try:
-                klines = f.result()
-                if klines:
-                    cache[code] = klines
-            except Exception:
-                pass
+        try:
+            for f in as_completed(futures, timeout=120):
+                code = futures[f]
+                try:
+                    klines = f.result()
+                    if klines:
+                        cache[code] = klines
+                except Exception as e:
+                    logger.debug(f"Daily kline prefetch failed for {code}: {e}")
+        except TimeoutError:
+            print(f"  [WARN] prefetch_daily_klines timeout (120s): {len(cache)}/{len(stocks)} fetched")
+            for f in futures:
+                if not f.done():
+                    f.cancel()
     print(f"  Pre-fetched daily klines for {len(cache)}/{len(stocks)} stocks")
     return cache
 
@@ -143,12 +155,18 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False):
     results = {}
     with ThreadPoolExecutor(max_workers=20) as executor:
         futures = [executor.submit(_verify_one, c) for c in candidates]
-        for f in as_completed(futures):
-            try:
-                code, rt, hist, fresh, daily_ath, daily_ath_date = f.result()
-                results[code] = (rt, hist, fresh, daily_ath, daily_ath_date)
-            except Exception:
-                pass
+        try:
+            for f in as_completed(futures, timeout=180):
+                try:
+                    code, rt, hist, fresh, daily_ath, daily_ath_date = f.result()
+                    results[code] = (rt, hist, fresh, daily_ath, daily_ath_date)
+                except Exception as e:
+                    logger.debug(f"Verify candidate failed: {e}")
+        except TimeoutError:
+            print(f"  [WARN] verify_candidates_batch timeout (180s): {len(results)}/{len(candidates)} verified")
+            for f in futures:
+                if not f.done():
+                    f.cancel()
     return results, offline_mode
 
 
@@ -181,12 +199,18 @@ def fetch_all_concepts_batch(stocks):
             executor.submit(ths.fetch_stock_concepts, s['code']): s['code']
             for s in stocks
         }
-        for f in as_completed(futures):
-            code = futures[f]
-            try:
-                results[code] = f.result()
-            except Exception:
-                pass
+        try:
+            for f in as_completed(futures, timeout=120):
+                code = futures[f]
+                try:
+                    results[code] = f.result()
+                except Exception as e:
+                    logger.debug(f"THS concepts failed for {code}: {e}")
+        except TimeoutError:
+            print(f"  [WARN] fetch_all_concepts_batch timeout (120s): {len(results)}/{len(stocks)} fetched")
+            for f in futures:
+                if not f.done():
+                    f.cancel()
     updated = sum(1 for v in results.values() if v[0] is not None)
     print(f"  Updated industry/concept for {updated}/{len(stocks)} stocks")
     return results
@@ -229,13 +253,19 @@ def fetch_free_float_turnover_batch(stocks):
     results = {}
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [executor.submit(eastmoney.fetch_free_float_turnover_for_stock, s) for s in stocks]
-        for f in as_completed(futures):
-            try:
-                code, turnover = f.result()
-                if turnover is not None:
-                    results[code] = turnover
-            except Exception:
-                pass
+        try:
+            for f in as_completed(futures, timeout=180):
+                try:
+                    code, turnover = f.result()
+                    if turnover is not None:
+                        results[code] = turnover
+                except Exception as e:
+                    logger.debug(f"EM turnover failed: {e}")
+        except TimeoutError:
+            print(f"  [WARN] fetch_free_float_turnover_batch timeout (180s): {len(results)}/{len(stocks)} fetched")
+            for f in futures:
+                if not f.done():
+                    f.cancel()
     print(f"  Updated actual turnover for {len(results)}/{len(stocks)} stocks")
     return results
 
@@ -273,12 +303,19 @@ def fetch_announcements_batch(stocks, days=14):
             executor.submit(eastmoney.fetch_announcements_for_stock, s, start_date, today)
             for s in to_fetch
         ]
-        for f in as_completed(futures):
-            try:
-                code, items = f.result()
-                cached[code] = items
-            except Exception:
-                pass
+        try:
+            for f in as_completed(futures, timeout=120):
+                try:
+                    code, items = f.result()
+                    cached[code] = items
+                except Exception as e:
+                    logger.debug(f"EM announcements failed: {e}")
+        except TimeoutError:
+            fetched = sum(1 for s in to_fetch if s['code'] in cached)
+            print(f"  [WARN] fetch_announcements_batch timeout (120s): {fetched}/{len(to_fetch)} fetched")
+            for f in futures:
+                if not f.done():
+                    f.cancel()
 
     results = {}
     updated = 0
@@ -310,9 +347,21 @@ def fetch_enrichment_parallel(stocks, ann_days=14):
         f_turnover = executor.submit(fetch_free_float_turnover_batch, stocks)
         f_ann = executor.submit(fetch_announcements_batch, stocks, ann_days)
 
-        concepts_result = f_concepts.result()
-        turnover_result = f_turnover.result()
-        announcements_result = f_ann.result()
+        try:
+            concepts_result = f_concepts.result(timeout=300)
+        except Exception as e:
+            print(f"  [WARN] Concepts batch failed/timeout: {e}")
+            concepts_result = {}
+        try:
+            turnover_result = f_turnover.result(timeout=300)
+        except Exception as e:
+            print(f"  [WARN] Turnover batch failed/timeout: {e}")
+            turnover_result = {}
+        try:
+            announcements_result = f_ann.result(timeout=300)
+        except Exception as e:
+            print(f"  [WARN] Announcements batch failed/timeout: {e}")
+            announcements_result = {}
 
     return concepts_result, turnover_result, announcements_result
 
@@ -345,19 +394,33 @@ def fetch_popularity_batch(stocks):
                     inner.submit(eastmoney.fetch_stock_rank, p, c): c
                     for p, c in stock_pairs
                 }
-                for f in as_completed(futures):
-                    code = futures[f]
-                    try:
-                        res = f.result()
-                        if res:
-                            result[code] = res
-                    except Exception:
-                        pass
+                try:
+                    for f in as_completed(futures, timeout=120):
+                        code = futures[f]
+                        try:
+                            res = f.result()
+                            if res:
+                                result[code] = res
+                        except Exception as e:
+                            logger.debug(f"EM stock rank failed for {code}: {e}")
+                except TimeoutError:
+                    print(f"  [WARN] EM popularity timeout (120s): {len(result)}/{len(stock_pairs)} fetched")
+                    for f in futures:
+                        if not f.done():
+                            f.cancel()
             return result
 
         f_em = executor.submit(_fetch_all_em)
-        em_data = f_em.result()
-        ths_data = f_ths.result()
+        try:
+            em_data = f_em.result(timeout=180)
+        except Exception as e:
+            print(f"  [WARN] EM popularity batch failed/timeout: {e}")
+            em_data = {}
+        try:
+            ths_data = f_ths.result(timeout=180)
+        except Exception as e:
+            print(f"  [WARN] THS popularity batch failed/timeout: {e}")
+            ths_data = {}
 
     print(f"  Eastmoney per-stock: {len(em_data)} stocks, THS per-stock: {len(ths_data)} stocks")
     return em_data, ths_data

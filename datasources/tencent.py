@@ -86,18 +86,21 @@ def fetch_monthly_kline(prefix, code, retries=2):
     return None
 
 
-def fetch_daily_kline(prefix, code, days=60):
+def fetch_daily_kline(prefix, code, days=60, retries=2):
     """Fetch daily kline (qfq), return list of [date, open, close, high, low, volume, ...]"""
     symbol = f'{prefix}{code}'
     url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},day,,,{days},qfq'
-    try:
-        r = session.get(url, timeout=TIMEOUT)
-        data = json.loads(r.text)
-        stock_data = (data.get('data') or {}).get(symbol, {})
-        klines = stock_data.get('qfqday') or stock_data.get('day')
-        return klines
-    except Exception:
-        return None
+    for attempt in range(retries):
+        try:
+            r = session.get(url, timeout=TIMEOUT)
+            data = json.loads(r.text)
+            stock_data = (data.get('data') or {}).get(symbol, {})
+            klines = stock_data.get('qfqday') or stock_data.get('day')
+            return klines
+        except Exception:
+            if attempt < retries - 1:
+                time.sleep(0.3)
+    return None
 
 
 def _fetch_hfq_monthly(prefix, code):

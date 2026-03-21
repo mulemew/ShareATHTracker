@@ -8,7 +8,7 @@
 import json
 import re
 
-from datasources import session, TIMEOUT
+from datasources import session, TIMEOUT, logger
 
 # --- Headers ---
 THS_HEADERS = {
@@ -278,7 +278,7 @@ def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
     Returns dict {code: {ths_rank, ths_rank_change, ths_hot_value}}.
     """
     from datetime import date, timedelta
-    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 
     # Determine today and yesterday date strings (YYYYMMDD)
     ref_klines = fetch_daily_kline_fn('sh', '000001', days=5)
@@ -308,15 +308,21 @@ def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
             ): code
             for code in codes
         }
-        for f in as_completed(futures):
-            code = futures[f]
-            try:
-                res = f.result()
-                result[code] = res
-                if '_yesterday_rank' in res and code not in yd_cache:
-                    yd_cache[code] = res['_yesterday_rank']
-            except Exception:
-                pass
+        try:
+            for f in as_completed(futures, timeout=180):
+                code = futures[f]
+                try:
+                    res = f.result()
+                    result[code] = res
+                    if '_yesterday_rank' in res and code not in yd_cache:
+                        yd_cache[code] = res['_yesterday_rank']
+                except Exception as e:
+                    logger.debug(f"THS stock rank failed for {code}: {e}")
+        except TimeoutError:
+            print(f"  [WARN] THS popularity timeout (180s): {len(result)}/{len(codes)} fetched")
+            for f in futures:
+                if not f.done():
+                    f.cancel()
 
     return result
 
@@ -343,7 +349,7 @@ def fetch_industry_ranking():
     """Fetch all THS industry boards (881xxx) sorted by change_pct.
     Returns list of (code, name, change_pct) sorted descending.
     """
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 
     def _fetch_one(code):
         try:
@@ -365,9 +371,22 @@ def fetch_industry_ranking():
             pass
         return None
 
+    results = []
     with ThreadPoolExecutor(max_workers=15) as pool:
-        results = list(pool.map(_fetch_one, THS_INDUSTRY_CODES))
-    results = [r for r in results if r]
+        futures = {pool.submit(_fetch_one, c): c for c in THS_INDUSTRY_CODES}
+        try:
+            for f in as_completed(futures, timeout=90):
+                try:
+                    r = f.result()
+                    if r:
+                        results.append(r)
+                except Exception as e:
+                    logger.debug(f"THS industry fetch failed for {futures[f]}: {e}")
+        except TimeoutError:
+            print(f"  [WARN] fetch_industry_ranking timeout (90s): {len(results)}/{len(THS_INDUSTRY_CODES)} fetched")
+            for f in futures:
+                if not f.done():
+                    f.cancel()
     results.sort(key=lambda x: x[2], reverse=True)
     print(f"  [THS] 行业板块排名: 获取{len(results)}/{len(THS_INDUSTRY_CODES)}个行业")
     if results:

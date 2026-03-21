@@ -1218,6 +1218,30 @@ def _fetch_eastmoney_popularity():
     return result
 
 
+def _fetch_em_stock_rank(prefix, code):
+    """Fetch Eastmoney per-stock rank (fallback for stocks not covered by THS).
+    Returns dict with em_rank and em_rank_change.
+    """
+    sc = f'{"SH" if prefix == "sh" else "SZ"}{code}'
+    try:
+        url = 'https://emappdata.eastmoney.com/stockrank/getCurrentList'
+        payload = {
+            'appId': 'appId01',
+            'globalId': '786e4c21-70dc-435a-93bb-38',
+            'srcSecurityCode': sc
+        }
+        r = requests.post(url, json=payload, timeout=TIMEOUT)
+        data = r.json().get('data', [])
+        if not data:
+            return {}
+        latest_rank = data[-1].get('rank', 0)
+        first_rank = data[0].get('rank', 0)
+        rank_change = first_rank - latest_rank  # positive = improved
+        return {'em_rank': latest_rank, 'em_rank_change': rank_change}
+    except Exception:
+        return {}
+
+
 def _fetch_ths_stock_rank(code, today_str, yesterday_str):
     """Fetch THS hot rank for a single stock (today + yesterday for rank change).
     Uses https://eq.10jqka.com.cn/earlyInterpret API.
@@ -1320,7 +1344,27 @@ def fetch_popularity(new_highs):
         em_data = f_em.result()
         ths_data = f_ths.result()
 
-    print(f"  Eastmoney: {len(em_data)} stocks, THS: {len(ths_data)} stocks")
+    print(f"  Eastmoney top-100: {len(em_data)} stocks, THS per-stock: {len(ths_data)} stocks")
+
+    # Find stocks missing THS data (e.g. 科创板) → fallback to EM per-stock API
+    missing_ths = [(s['prefix'], s['code']) for s in new_highs
+                   if ths_data.get(s['code'], {}).get('ths_rank', 0) == 0]
+    if missing_ths:
+        print(f"  Fetching EM per-stock fallback for {len(missing_ths)} stocks without THS data...")
+        em_fallback = {}
+        with ThreadPoolExecutor(max_workers=10) as executor:
+            futures = {executor.submit(_fetch_em_stock_rank, p, c): c for p, c in missing_ths}
+            for f in as_completed(futures):
+                code = futures[f]
+                try:
+                    res = f.result()
+                    if res:
+                        em_fallback[code] = res
+                except Exception:
+                    pass
+        print(f"  EM fallback: got data for {len(em_fallback)} stocks")
+    else:
+        em_fallback = {}
 
     matched = 0
     for stock in new_highs:
@@ -1328,12 +1372,21 @@ def fetch_popularity(new_highs):
         em = em_data.get(code, {})
         ths = ths_data.get(code, {})
 
-        stock['em_rank'] = em.get('em_rank', 0)
-        stock['em_rank_change'] = em.get('em_rank_change', 0)
         stock['ths_rank'] = ths.get('ths_rank', 0)
         stock['ths_rank_change'] = ths.get('ths_rank_change', 0)
         stock['ths_hot_value'] = ths.get('ths_hot_value', '0')
         stock['ths_analysis'] = ths.get('ths_analysis', '')
+
+        # For EM rank: prefer bulk data, fallback to per-stock query
+        if em.get('em_rank', 0) > 0:
+            stock['em_rank'] = em['em_rank']
+            stock['em_rank_change'] = em.get('em_rank_change', 0)
+        elif code in em_fallback:
+            stock['em_rank'] = em_fallback[code].get('em_rank', 0)
+            stock['em_rank_change'] = em_fallback[code].get('em_rank_change', 0)
+        else:
+            stock['em_rank'] = 0
+            stock['em_rank_change'] = 0
 
         # Merge THS news into recent_announcements (news first, then existing announcements)
         ths_news = ths.get('ths_news', [])
@@ -1341,7 +1394,7 @@ def fetch_popularity(new_highs):
         stock['recent_announcements'] = ths_news + existing
 
         # Composite: best rank from either platform (lower = hotter)
-        ranks = [r for r in [em.get('em_rank', 0), ths.get('ths_rank', 0)] if r > 0]
+        ranks = [r for r in [stock['em_rank'], stock['ths_rank']] if r > 0]
         stock['popularity_rank'] = min(ranks) if ranks else 0
 
         if ranks:

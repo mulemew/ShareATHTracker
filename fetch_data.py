@@ -984,15 +984,38 @@ def fetch_free_float_turnover(new_highs):
     return new_highs
 
 
+# Day-level cache for news/announcements (avoid repeated API calls within same day)
+_news_cache = {'date': '', 'data': {}}
+
+
 def fetch_stock_announcements(new_highs, days=14):
-    """Fetch recent announcements for each new-high stock from Eastmoney.
-    Returns announcements from the past `days` days, sorted by importance.
-    Adds 'recent_announcements' (list of title strings) to each stock.
+    """Fetch recent announcements AND news for each new-high stock from Eastmoney.
+    - Announcements from np-anotice-stock API (past `days` days)
+    - News from search-api-web (latest 5 articles)
+    Results are cached per day; only new stock codes trigger API calls.
+    Adds 'recent_announcements' (list of {text, url} dicts) to each stock.
     """
     from datetime import date, timedelta
-    end_date = date.today().strftime('%Y-%m-%d')
+    today = date.today().strftime('%Y-%m-%d')
+    end_date = today
     start_date = (date.today() - timedelta(days=days)).strftime('%Y-%m-%d')
-    print(f"Fetching announcements ({start_date} ~ {end_date}) for {len(new_highs)} stocks...")
+
+    # Invalidate cache if date changed
+    if _news_cache['date'] != today:
+        _news_cache['date'] = today
+        _news_cache['data'] = {}
+
+    cached = _news_cache['data']
+    to_fetch = [s for s in new_highs if s['code'] not in cached]
+
+    if not to_fetch:
+        print(f"News/announcements: all {len(new_highs)} stocks cached for today, skipping fetch")
+        for s in new_highs:
+            s['recent_announcements'] = cached.get(s['code'], [])
+        return new_highs
+
+    print(f"Fetching announcements + news ({start_date} ~ {end_date}) for {len(to_fetch)} stocks "
+          f"({len(new_highs) - len(to_fetch)} cached)...")
 
     # Announcement type priority for sorting (lower = more important)
     ANN_PRIORITY_KEYWORDS = [
@@ -1010,61 +1033,110 @@ def fetch_stock_announcements(new_highs, days=14):
                 return priority
         return 99
 
+    def _fetch_em_news(code):
+        """Fetch latest news for a stock from Eastmoney search API."""
+        import urllib.parse
+        param = json.dumps({
+            "uid": "", "keyword": code,
+            "type": ["cmsArticleWebOld"],
+            "client": "web", "clientType": "web", "clientVersion": "curr",
+            "param": {"cmsArticleWebOld": {
+                "searchScope": "default", "sort": "default",
+                "pageIndex": 1, "pageSize": 3,
+                "preTag": "", "postTag": ""
+            }}
+        }, separators=(',', ':'))
+        url = f'https://search-api-web.eastmoney.com/search/jsonp?cb=x&param={urllib.parse.quote(param)}'
+        try:
+            r = requests.get(url, timeout=TIMEOUT,
+                             headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
+            txt = r.text
+            if txt.startswith('x(') and txt.endswith(')'):
+                txt = txt[2:-1]
+            articles = json.loads(txt).get('result', {}).get('cmsArticleWebOld', [])
+            news_items = []
+            for a in articles:
+                title = a.get('title', '').strip()
+                dt = a.get('date', '')[:10]
+                source = a.get('mediaName', '')
+                link = a.get('url', '')
+                if title:
+                    label = f'[{source}] {title}' if source else title
+                    news_items.append({'date': dt, 'label': label, 'url': link})
+            return news_items
+        except Exception:
+            return []
+
     def fetch_one(stock):
         code = stock['code']
-        url = (
+        # 1) Announcements
+        ann_url = (
             f'https://np-anotice-stock.eastmoney.com/api/security/ann'
             f'?page_size=10&page_index=1&stock_list={code}'
             f'&ann_type=A&begin_time={start_date}&end_time={end_date}'
         )
+        announcements = []
         try:
-            r = requests.get(url, timeout=TIMEOUT,
+            r = requests.get(ann_url, timeout=TIMEOUT,
                              headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
             data = r.json()
             items = data.get('data', {}).get('list', [])
-            if not items:
-                return code, []
-
-            announcements = []
             for item in items:
                 title = item.get('title', '')
                 ann_date = item.get('notice_date', '')[:10]
+                art_code = item.get('art_code', '')
                 if title:
-                    # Remove stock name prefix if present (e.g. "佰维存储:")
                     for sep in [':', '：']:
                         if sep in title:
                             title = title.split(sep, 1)[-1]
+                    ann_link = f'https://data.eastmoney.com/notices/detail/{code}/{art_code}.html' if art_code else ''
                     announcements.append({
                         'title': title.strip(),
                         'date': ann_date,
                         'priority': get_priority(title),
+                        'url': ann_link,
                     })
-
-            # Sort by priority (most important first), then by date (newest first)
             announcements.sort(key=lambda x: (x['priority'], x['date']))
-            # Return just title strings with date prefix
-            return code, [f"[{a['date']}] {a['title']}" for a in announcements[:5]]
         except Exception:
-            return code, []
+            pass
+
+        # 2) News
+        news = _fetch_em_news(code)
+
+        # Combine: news first (5), then top announcements (5)
+        # Each item is a dict {text, url} for frontend rendering
+        combined = []
+        for n in news[:5]:
+            combined.append({
+                'text': n['label'],
+                'url': n.get('url', ''),
+            })
+        for a in announcements[:5]:
+            combined.append({
+                'text': f"[公告] {a['title']}",
+                'url': a.get('url', ''),
+            })
+
+        return code, combined
 
     with ThreadPoolExecutor(max_workers=10) as executor:
-        futures = [executor.submit(fetch_one, s) for s in new_highs]
-        results = {}
+        futures = [executor.submit(fetch_one, s) for s in to_fetch]
         for f in as_completed(futures):
             try:
-                code, anns = f.result()
-                results[code] = anns
+                code, items = f.result()
+                cached[code] = items
             except:
                 pass
 
+    # Apply cached results to all stocks (including previously cached ones)
     updated = 0
     for s in new_highs:
-        anns = results.get(s['code'], [])
-        s['recent_announcements'] = anns
-        if anns:
+        items = cached.get(s['code'], [])
+        s['recent_announcements'] = items
+        if items:
             updated += 1
 
-    print(f"  Found announcements for {updated}/{len(new_highs)} stocks")
+    print(f"  Found news/announcements for {updated}/{len(new_highs)} stocks")
     return new_highs
 
 
@@ -1242,9 +1314,10 @@ def _fetch_em_stock_rank(prefix, code):
         return {}
 
 
-def _fetch_ths_stock_rank(code, today_str, yesterday_str):
+def _fetch_ths_stock_rank(code, today_str, yesterday_str, yesterday_rank_cached=None):
     """Fetch THS hot rank for a single stock (today + yesterday for rank change).
     Uses https://eq.10jqka.com.cn/earlyInterpret API.
+    If yesterday_rank_cached is provided, skip the yesterday API call.
     Returns dict with ths_rank, ths_rank_change, ths_hot_value, ths_news.
     """
     headers = {
@@ -1281,31 +1354,38 @@ def _fetch_ths_stock_rank(code, today_str, yesterday_str):
     except Exception:
         return result
 
-    # Fetch yesterday's rank for rank change calculation
+    # Rank change: use cached yesterday rank if available, otherwise fetch
     if today_rank > 0 and yesterday_str:
-        try:
-            url2 = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
-                    f'?con=index&act=getIndexData&stockCode={code}&date={yesterday_str}')
-            r2 = requests.get(url2, headers=headers, timeout=TIMEOUT)
-            info2 = r2.json().get('data', {}).get('stockInfo', {})
-            yesterday_rank = int(info2.get('hotRank', 0))
-            if yesterday_rank > 0:
-                # Positive means rank improved (went up in hotness)
-                result['ths_rank_change'] = yesterday_rank - today_rank
-        except Exception:
-            pass
+        if yesterday_rank_cached is not None and yesterday_rank_cached > 0:
+            result['ths_rank_change'] = yesterday_rank_cached - today_rank
+        else:
+            try:
+                url2 = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
+                        f'?con=index&act=getIndexData&stockCode={code}&date={yesterday_str}')
+                r2 = requests.get(url2, headers=headers, timeout=TIMEOUT)
+                info2 = r2.json().get('data', {}).get('stockInfo', {})
+                yesterday_rank = int(info2.get('hotRank', 0))
+                if yesterday_rank > 0:
+                    result['ths_rank_change'] = yesterday_rank - today_rank
+                    result['_yesterday_rank'] = yesterday_rank
+            except Exception:
+                pass
 
     return result
 
 
+# Day-level cache for THS yesterday ranks (date never changes intraday)
+_ths_yesterday_cache = {'date': '', 'data': {}}
+
+
 def _fetch_ths_popularity_for_stocks(codes):
     """Fetch THS hot rank for a list of stock codes in parallel.
+    Yesterday's ranks are cached per day to avoid repeated API calls.
     Returns dict {code: {ths_rank, ths_rank_change, ths_hot_value}}.
     """
     from datetime import date, timedelta
 
     # Determine today and yesterday date strings (YYYYMMDD)
-    # Use the last trading day's kline to find correct dates
     ref_klines = fetch_daily_kline('sh', '000001', days=5)
     if ref_klines and len(ref_klines) >= 2:
         today_str = ref_klines[-1][0].replace('-', '')
@@ -1314,16 +1394,33 @@ def _fetch_ths_popularity_for_stocks(codes):
         today_str = date.today().strftime('%Y%m%d')
         yesterday_str = (date.today() - timedelta(days=1)).strftime('%Y%m%d')
 
-    print(f"  THS per-stock query: {len(codes)} stocks, date={today_str}, prev={yesterday_str}")
+    # Invalidate yesterday cache if date changed
+    if _ths_yesterday_cache['date'] != today_str:
+        _ths_yesterday_cache['date'] = today_str
+        _ths_yesterday_cache['data'] = {}
+
+    yd_cache = _ths_yesterday_cache['data']
+    cached_count = sum(1 for c in codes if c in yd_cache)
+    print(f"  THS per-stock query: {len(codes)} stocks, date={today_str}, prev={yesterday_str} "
+          f"({cached_count} yesterday-ranks cached)")
 
     result = {}
     with ThreadPoolExecutor(max_workers=10) as executor:
-        futures = {executor.submit(_fetch_ths_stock_rank, code, today_str, yesterday_str): code
-                   for code in codes}
+        futures = {
+            executor.submit(
+                _fetch_ths_stock_rank, code, today_str, yesterday_str,
+                yesterday_rank_cached=yd_cache.get(code)
+            ): code
+            for code in codes
+        }
         for f in as_completed(futures):
             code = futures[f]
             try:
-                result[code] = f.result()
+                res = f.result()
+                result[code] = res
+                # Store yesterday rank in cache for future use
+                if '_yesterday_rank' in res and code not in yd_cache:
+                    yd_cache[code] = res['_yesterday_rank']
             except Exception:
                 pass
 
@@ -1380,10 +1477,13 @@ def fetch_popularity(new_highs):
         stock['ths_hot_value'] = ths.get('ths_hot_value', '0')
         stock['ths_analysis'] = ths.get('ths_analysis', '')
 
-        # Merge THS news into recent_announcements (news first, then existing announcements)
-        ths_news = ths.get('ths_news', [])
+        # THS news as fallback: only append if EM news/announcements are empty
         existing = stock.get('recent_announcements', [])
-        stock['recent_announcements'] = ths_news + existing
+        if not existing:
+            ths_news = ths.get('ths_news', [])
+            if ths_news:
+                # Convert THS news strings to {text, url} format
+                stock['recent_announcements'] = [{'text': t, 'url': ''} for t in ths_news]
 
         # Display rank = EM rank (primary)
         stock['popularity_rank'] = stock['em_rank']

@@ -197,7 +197,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 <!-- FOOTER -->
 <section class="py-16 text-center">
   <div class="mono text-xs text-gray-600 tracking-widest">A股历史新高雷达 · NEON NOIR · DATA CINEMA</div>
-  <div class="text-xs text-gray-700 mt-2">数据来源: 腾讯财经 via easyquotation · 仅供研究参考，不做任何投资建议</div>
+  <div class="text-xs text-gray-700 mt-2">报告仅供研究参考，不做任何投资建议</div>
 </section>
 <script>
 // ===== DATA =====
@@ -222,7 +222,7 @@ function renderKPI(){
     {label:'创新高个股',value:DATA.length,unit:'只',color:C.cyan,icon:'◉'},
     {label:'平均强度评分',value:avgScore,unit:'/100',color:C.cyan,icon:'◈'},
     {label:'平均回落幅度',value:avgPullback,unit:'%',color:C.green,icon:'▾'},
-    {label:'924以来平均涨幅',value:avgGain924,unit:'%',color:C.red,icon:'▴'},
+    {label:'本轮牛市平均涨幅',value:avgGain924,unit:'%',color:C.red,icon:'▴'},
   ];
   const el=document.getElementById('kpiCards');
   // Keep the first child (cycle card), append KPI cards after it
@@ -350,14 +350,14 @@ function renderBoardPie(){
 function renderStrengthBar(){
   const c=initChart('strengthBarChart');if(!c)return;
   const sorted=[...DATA].sort((a,b)=>a.strength_score-b.strength_score);
-  c.setOption({...eTheme,title:{text:'强势度评分排名',left:'center',...eTheme.title},tooltip:{...eTheme.tooltip,trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(0,255,242,.03)'}},formatter:p=>{const d=p[0];const s=sorted[d.dataIndex];return `<div style="font-weight:700">${s.name} ${s.code}</div><div>强度评分: <span style="color:${C.cyan}">${s.strength_score}</span></div><div>驱动题材: <span style="color:${C.mag}">${s.driving_concept||'-'}</span></div><div>连续新高: ${s.consecutive_new_high_days}天</div><div>924涨幅: ${s.gain_since_924}%</div>`}},grid:{left:90,right:30,top:50,bottom:30},xAxis:{type:'value',axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}},axisLabel:{color:'#666'},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}},max:100},yAxis:{type:'category',data:sorted.map(d=>d.name),axisLine:{show:false},axisTick:{show:false},axisLabel:{color:'#aaa',fontSize:12}},series:[{type:'bar',data:sorted.map(d=>({value:d.strength_score,itemStyle:{color:new echarts.graphic.LinearGradient(0,0,1,0,[{offset:0,color:'rgba(123,47,247,.8)'},{offset:1,color:d.strength_score>60?C.cyan:d.strength_score>40?C.mag:'#ff4444'}]),borderRadius:[0,4,4,0]}})),barWidth:16,label:{show:true,position:'right',formatter:'{c}',color:'#aaa',fontSize:11,fontFamily:'JetBrains Mono'}}]});
+  c.setOption({...eTheme,title:{text:'强势度评分排名',left:'center',...eTheme.title},tooltip:{...eTheme.tooltip,trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(0,255,242,.03)'}},formatter:p=>{const d=p[0];const s=sorted[d.dataIndex];return `<div style="font-weight:700">${s.name} ${s.code}</div><div>强度评分: <span style="color:${C.cyan}">${s.strength_score}</span></div><div>驱动题材: <span style="color:${C.mag}">${s.driving_concept||'-'}</span></div><div>连续新高: ${s.consecutive_new_high_days}天</div><div>本轮牛市涨幅: ${s.gain_since_924}%</div>`}},grid:{left:90,right:30,top:50,bottom:30},xAxis:{type:'value',axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}},axisLabel:{color:'#666'},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}},max:100},yAxis:{type:'category',data:sorted.map(d=>d.name),axisLine:{show:false},axisTick:{show:false},axisLabel:{color:'#aaa',fontSize:12}},series:[{type:'bar',data:sorted.map(d=>({value:d.strength_score,itemStyle:{color:new echarts.graphic.LinearGradient(0,0,1,0,[{offset:0,color:'rgba(123,47,247,.8)'},{offset:1,color:d.strength_score>60?C.cyan:d.strength_score>40?C.mag:'#ff4444'}]),borderRadius:[0,4,4,0]}})),barWidth:16,label:{show:true,position:'right',formatter:'{c}',color:'#aaa',fontSize:11,fontFamily:'JetBrains Mono'}}]});
   return c;
 }
 
 // ===== BUBBLE SCATTER =====
 function renderBubble(){
   const c=initChart('bubbleChart');if(!c)return;
-  c.setOption({...eTheme,title:{text:'连续新高 × 牛市涨幅',subtext:'气泡大小=市值',left:'center',...eTheme.title,subtextStyle:{color:'#666'}},tooltip:{...eTheme.tooltip,formatter:p=>{const d=p.data;return `<div style="font-weight:700">${d[3]} ${d[4]}</div><div>连续新高: ${d[0]}天</div><div>924涨幅: ${d[1]}%</div><div>市值: ${d[2]}亿</div><div>强度: ${d[5]}</div>`}},grid:{left:80,right:50,top:65,bottom:55},xAxis:{name:'连续新高天数',nameTextStyle:{color:'#666',padding:[10,0,0,0]},nameLocation:'center',nameGap:30,type:'value',min:0,max:10,axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}},axisLabel:{color:'#666'},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}}},yAxis:{name:'924以来涨幅%',nameTextStyle:{color:'#666'},nameLocation:'center',nameRotate:90,nameGap:40,type:'value',axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}},axisLabel:{color:'#666',formatter:'{value}%'},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}}},series:[{type:'scatter',symbolSize:d=>Math.max(Math.sqrt(d[2])*2.5,12),data:DATA.map(d=>[d.consecutive_new_high_days,d.gain_since_924,d.market_cap,d.name,d.code,d.strength_score]),itemStyle:{color:p=>{const s=p.data[5];return s>65?C.cyan:s>50?C.green:s>40?C.mag:C.purple},shadowBlur:10,shadowColor:'rgba(0,255,242,.3)'},emphasis:{itemStyle:{shadowBlur:25,shadowColor:'rgba(0,255,242,.5)'}},label:{show:true,formatter:p=>p.data[3],fontSize:10,color:'#ccc',position:'top'}}]});
+  c.setOption({...eTheme,title:{text:'连续新高 × 牛市涨幅',subtext:'气泡大小=市值',left:'center',...eTheme.title,subtextStyle:{color:'#666'}},tooltip:{...eTheme.tooltip,formatter:p=>{const d=p.data;return `<div style="font-weight:700">${d[3]} ${d[4]}</div><div>连续新高: ${d[0]}天</div><div>本轮牛市涨幅: ${d[1]}%</div><div>市值: ${d[2]}亿</div><div>强度: ${d[5]}</div>`}},grid:{left:80,right:50,top:65,bottom:55},xAxis:{name:'连续新高天数',nameTextStyle:{color:'#666',padding:[10,0,0,0]},nameLocation:'center',nameGap:30,type:'value',min:0,max:10,axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}},axisLabel:{color:'#666'},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}}},yAxis:{name:'本轮牛市涨幅%',nameTextStyle:{color:'#666'},nameLocation:'center',nameRotate:90,nameGap:40,type:'value',axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}},axisLabel:{color:'#666',formatter:'{value}%'},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}}},series:[{type:'scatter',symbolSize:d=>Math.max(Math.sqrt(d[2])*2.5,12),data:DATA.map(d=>[d.consecutive_new_high_days,d.gain_since_924,d.market_cap,d.name,d.code,d.strength_score]),itemStyle:{color:p=>{const s=p.data[5];return s>65?C.cyan:s>50?C.green:s>40?C.mag:C.purple},shadowBlur:10,shadowColor:'rgba(0,255,242,.3)'},emphasis:{itemStyle:{shadowBlur:25,shadowColor:'rgba(0,255,242,.5)'}},label:{show:true,formatter:p=>p.data[3],fontSize:10,color:'#ccc',position:'top'}}]});
   return c;
 }
 
@@ -365,7 +365,7 @@ function renderBubble(){
 function renderGainCompare(){
   const c=initChart('gainCompareChart');if(!c)return;
   const sorted=[...DATA].sort((a,b)=>b.gain_since_924-a.gain_since_924);
-  c.setOption({...eTheme,title:{text:'924牛市以来涨幅 vs 历史最低涨幅',left:'center',...eTheme.title},tooltip:{...eTheme.tooltip,trigger:'axis',axisPointer:{type:'shadow'},formatter:p=>`<div style="font-weight:700">${p[0].name}</div>${p.map(s=>`<div>${s.marker}${s.seriesName}: ${s.value}%</div>`).join('')}`},legend:{top:30,textStyle:{color:'#8888aa'}},grid:{left:80,right:40,top:70,bottom:80},xAxis:{type:'category',data:sorted.map(d=>d.name),axisLabel:{color:'#888',fontSize:10,rotate:35,margin:12},axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}}},yAxis:{type:'value',axisLabel:{color:'#666',formatter:'{value}%'},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}},axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}}},series:[{name:'924以来涨幅',type:'bar',data:sorted.map(d=>d.gain_since_924),itemStyle:{color:new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'#ff4444'},{offset:1,color:'rgba(255,68,68,.2)'}]),borderRadius:[3,3,0,0]},barWidth:14},{name:'历史最低涨幅',type:'bar',data:sorted.map(d=>Math.min(d.gain_from_low,3000)),itemStyle:{color:new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'#ff6666'},{offset:1,color:'rgba(255,102,102,.15)'}]),borderRadius:[3,3,0,0]},barWidth:14}]});
+  c.setOption({...eTheme,title:{text:'本轮牛市涨幅（自20240924收盘计） vs 历史最大涨幅',left:'center',...eTheme.title},tooltip:{...eTheme.tooltip,trigger:'axis',axisPointer:{type:'shadow'},formatter:p=>`<div style="font-weight:700">${p[0].name}</div>${p.map(s=>`<div>${s.marker}${s.seriesName}: ${s.value}%</div>`).join('')}`},legend:{top:30,textStyle:{color:'#8888aa'}},grid:{left:80,right:40,top:70,bottom:80},xAxis:{type:'category',data:sorted.map(d=>d.name),axisLabel:{color:'#888',fontSize:10,rotate:35,margin:12},axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}}},yAxis:{type:'value',axisLabel:{color:'#666',formatter:'{value}%'},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}},axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}}},series:[{name:'本轮牛市涨幅',type:'bar',data:sorted.map(d=>d.gain_since_924),itemStyle:{color:new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'#ff4444'},{offset:1,color:'rgba(255,68,68,.2)'}]),borderRadius:[3,3,0,0]},barWidth:14},{name:'历史最大涨幅',type:'bar',data:sorted.map(d=>Math.min(d.gain_from_low,3000)),itemStyle:{color:new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'#ff6666'},{offset:1,color:'rgba(255,102,102,.15)'}]),borderRadius:[3,3,0,0]},barWidth:14}]});
   return c;
 }
 
@@ -384,7 +384,7 @@ function renderRadar(){
     {name:'强度评分',max:100},
     {name:'连续新高',max:10},
     {name:'MA5偏离%',max:30},
-    {name:'924涨幅%',max:350},
+    {name:'本轮牛市涨幅%',max:350},
     {name:'换手率%',max:35},
     {name:'量比',max:4}
   ];
@@ -418,7 +418,7 @@ const TABLE_COLS=[
   {key:'industry',label:'行业'},
   {key:'concept',label:'核心概念',fmt:v=>{const s=String(v||'').replace(/[<>"&']/g,c=>({'<':'&lt;','>':'&gt;','"':'&quot;','&':'&amp;',"'":'&#39;'}[c]||c));return`<span style="font-size:11px;color:#aaa;max-width:180px;display:inline-block;overflow:hidden;text-overflow:ellipsis" title="${s}">${s}</span>`}},
   {key:'driving_concept',label:'驱动题材',fmt:v=>v?`<span style="font-size:12px;color:${C.mag};font-weight:600">${v}</span>`:`<span style="color:#555">-</span>`},
-  {key:'recent_announcements',label:'相关新闻及公告',fmt:v=>{if(!v||!v.length)return`<span style="color:#555">-</span>`;const esc=s=>String(s).replace(/[<>"&']/g,c=>({'<':'&lt;','>':'&gt;','"':'&quot;','&':'&amp;',"'":'&#39;'}[c]||c));const first=esc(v[0].replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/,''));const tip=v.map(s=>esc(s)).join('&#10;');return`<span style="font-size:11px;color:#ddd;max-width:220px;display:inline-block;overflow:hidden;text-overflow:ellipsis;cursor:help" title="${tip}">${first}</span>`}},
+  {key:'recent_announcements',label:'相关新闻及公告',fmt:v=>{if(!v||!v.length)return`<span style="color:#555">-</span>`;const esc=s=>String(s).replace(/[<>"&']/g,c=>({'<':'&lt;','>':'&gt;','"':'&quot;','&':'&amp;',"'":'&#39;'}[c]||c));const items=v.map(i=>typeof i==='string'?{text:i,url:''}:i);const firstText=esc(items[0].text);const firstUrl=items[0].url||'';const tip=items.map(i=>esc(i.text)).join('&#10;');const inner=firstUrl?`<a href="${esc(firstUrl)}" target="_blank" rel="noopener" style="color:#ddd;text-decoration:underline;text-decoration-color:#555">${firstText}</a>`:`${firstText}`;return`<span style="font-size:11px;max-width:220px;display:inline-block;overflow:hidden;text-overflow:ellipsis;cursor:help" title="${tip}">${inner}</span>`}},
   {key:'today_high',label:'今日最高价',fmt:v=>`<span class="mono">${fmt(v)}</span>`},
   {key:'now_price',label:'收盘价',fmt:v=>`<span class="mono" style="font-weight:600">${fmt(v)}</span>`},
   {key:'change_pct',label:'涨跌%',fmt:v=>pct(v),sort:'num'},
@@ -437,7 +437,7 @@ const TABLE_COLS=[
   {key:'drop_to_break_ma5',label:'跌破MA5需跌',fmt:v=>`<span class="mono" style="color:#00cc66">${fmt(v)}%</span>`,sort:'num'},
   {key:'ipo_price',label:'发行价',fmt:v=>`<span class="mono">${fmt(v)}</span>`,sort:'num'},
   {key:'gain_from_low',label:'上市以来最大涨幅%',fmt:v=>`<span class="mono" style="color:#ff4444">${fmt(v,0)}%</span>`,sort:'num'},
-  {key:'gain_since_924',label:'牛市以来涨幅%',fmt:v=>pct(v),sort:'num'},
+  {key:'gain_since_924',label:'本轮牛市涨幅%',fmt:v=>pct(v),sort:'num'},
   {key:'strength_score',label:'综合强度',fmt:v=>{const clr=v>65?C.cyan:v>45?'#ff4444':C.mag;return `<span class="mono" style="color:${clr};font-weight:700">${fmt(v,1)}</span>`},sort:'num'},
 ];
 

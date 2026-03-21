@@ -501,10 +501,12 @@ function fillTable(){
 function renderCycleIndicator(){
   const phaseColors={'冰点':'#00bfff','退潮':'#8888aa','回暖':'#ffd700','高潮':'#ff4444'};
   const phaseGlows={'冰点':'0 0 20px rgba(0,191,255,.5)','退潮':'0 0 15px rgba(136,136,170,.3)','回暖':'0 0 20px rgba(255,215,0,.5)','高潮':'0 0 20px rgba(255,68,68,.5)'};
-  const phase=SENTIMENT.cycle_phase||'--';
-  const color=phaseColors[phase]||'#8888aa';
+  const display=SENTIMENT.display_phase||SENTIMENT.cycle_phase||'--';
+  const base=SENTIMENT.cycle_phase||'--';
+  const color=phaseColors[base]||'#8888aa';
+  const glow=phaseGlows[base]||'';
   const phaseEl=document.getElementById('cyclePhase');
-  if(phaseEl){phaseEl.textContent=phase;phaseEl.style.color=color;phaseEl.style.textShadow=phaseGlows[phase]||'';}
+  if(phaseEl){phaseEl.textContent=display;phaseEl.style.color=color;phaseEl.style.textShadow=glow;}
 }
 
 // ===== INIT =====

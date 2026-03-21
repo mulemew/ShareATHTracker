@@ -11,9 +11,21 @@ import json
 import os
 import re
 import time
+
+# Patch requests.HTTPAdapter default pool size BEFORE any library imports.
+# HTTPAdapter.__init__ defaults pool_maxsize=10 at class definition time,
+# so we must override __init__ to change the default.
 import requests
 from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+
+_orig_adapter_init = HTTPAdapter.__init__
+def _patched_adapter_init(self, pool_connections=50, pool_maxsize=100,
+                          max_retries=0, pool_block=False):
+    _orig_adapter_init(self, pool_connections=pool_connections,
+                       pool_maxsize=pool_maxsize, max_retries=max_retries,
+                       pool_block=pool_block)
+HTTPAdapter.__init__ = _patched_adapter_init
+
 import pandas as pd
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from easyquotation import helpers
@@ -25,20 +37,8 @@ RESULT_FILE = os.path.join(_DIR, 'new_high_stocks.json')
 MAX_WORKERS = 30
 TIMEOUT = 8
 
-# Increase default connection pool size to avoid "Connection pool is full" warnings
-# Also patch the global default adapter so third-party libs (easyquotation) benefit
-_adapter = HTTPAdapter(pool_connections=50, pool_maxsize=50)
+# Shared session for our own requests
 requests_session = requests.Session()
-requests_session.mount('https://', _adapter)
-requests_session.mount('http://', _adapter)
-
-# Patch requests.Session default so easyquotation etc. also use larger pool
-_orig_session_init = requests.Session.__init__
-def _patched_session_init(self, *args, **kwargs):
-    _orig_session_init(self, *args, **kwargs)
-    self.mount('https://', HTTPAdapter(pool_connections=50, pool_maxsize=50))
-    self.mount('http://', HTTPAdapter(pool_connections=50, pool_maxsize=50))
-requests.Session.__init__ = _patched_session_init
 
 # --- Module-level cache for stock code updates ---
 _last_code_update_date = None

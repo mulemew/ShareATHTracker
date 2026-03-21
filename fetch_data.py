@@ -1165,55 +1165,58 @@ def fetch_stock_announcements(new_highs, days=14):
 
 
 def fetch_concept_board_rankings():
-    """Fetch today's concept board rankings from Eastmoney push2 API.
+    """Fetch today's concept board rankings from Eastmoney H5 data API.
+    Uses emdatah5.eastmoney.com which is accessible from cloud environments
+    (push2.eastmoney.com blocks non-residential IPs).
     Returns (by_name, by_code) where:
       by_name: {board_name: {'rank': int, 'change_pct': float, 'code': str}}
       by_code: {board_code: {'rank': int, 'change_pct': float, 'name': str}}
     """
-    url = ('https://push2.eastmoney.com/api/qt/clist/get'
-           '?pn=1&pz=500&fid=f3&fs=m:90+t:3'
-           '&fields=f2,f3,f12,f14')
-    try:
-        r = requests.get(url, timeout=10,
-                         headers={'Referer': 'https://data.eastmoney.com/',
-                                  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
-        data = r.json()
-        items = data.get('data', {}).get('diff', [])
-        if isinstance(items, dict):
-            items = list(items.values())
-        if not items:
-            return {}, {}
-        # Sort by change_pct descending
-        items.sort(key=lambda x: x.get('f3', 0) or 0, reverse=True)
-        by_name = {}
-        by_code = {}
-        for rank, it in enumerate(items, 1):
-            name = it.get('f14', '')
-            code = it.get('f12', '')  # e.g. "BK0877"
-            pct = float(it.get('f3', 0) or 0)
-            if name:
-                by_name[name] = {'rank': rank, 'change_pct': pct, 'code': code}
-            if code:
-                by_code[code] = {'rank': rank, 'change_pct': pct, 'name': name}
+    all_items = []
+    page_size = 100
+    max_pages = 6  # ~600 boards max, typically ~483
 
-        # Auto-detect if f3 is scaled (e.g. 235 instead of 2.35)
-        # No single concept board should move more than 25% in a day
-        max_abs = max((abs(v['change_pct']) for v in by_name.values()), default=0)
-        if max_abs > 25:
-            scale = 100.0
-            print(f"  [INFO] Board f3 values appear scaled (max_abs={max_abs:.1f}), dividing by {scale}")
-            for v in by_name.values():
-                v['change_pct'] /= scale
-            for v in by_code.values():
-                v['change_pct'] /= scale
+    for pn in range(1, max_pages + 1):
+        url = (f'https://emdatah5.eastmoney.com/dc/ZJLX/getZDYLBData'
+               f'?fields=f2,f3,f12,f14&pn={pn}&pz={page_size}'
+               f'&fid=f3&po=1&fs=m:90+t:3')
+        try:
+            r = requests.get(url, timeout=15)
+            data = r.json()
+            items = data.get('data', {}).get('diff', [])
+            if isinstance(items, dict):
+                items = list(items.values())
+            if not items:
+                break
+            all_items.extend(items)
+            total = data.get('data', {}).get('total', 0)
+            if len(all_items) >= total:
+                break
+        except Exception as e:
+            print(f"  [WARN] Board rankings page {pn} failed: {e}")
+            break
 
-        print(f"  Loaded {len(by_name)} concept board rankings "
-              f"(top: {items[0].get('f14','')} {by_name.get(items[0].get('f14',''),{}).get('change_pct','?')}%, "
-              f"bottom: {items[-1].get('f14','')} {by_name.get(items[-1].get('f14',''),{}).get('change_pct','?')}%)")
-        return by_name, by_code
-    except Exception as e:
-        print(f"  [WARN] Failed to fetch concept board rankings: {e}")
+    if not all_items:
+        print("  [WARN] Failed to fetch concept board rankings (0 items)")
         return {}, {}
+
+    # Sort by change_pct descending
+    all_items.sort(key=lambda x: x.get('f3', 0) or 0, reverse=True)
+    by_name = {}
+    by_code = {}
+    for rank, it in enumerate(all_items, 1):
+        name = it.get('f14', '')
+        code = it.get('f12', '')  # e.g. "BK0877"
+        pct = float(it.get('f3', 0) or 0)
+        if name:
+            by_name[name] = {'rank': rank, 'change_pct': pct, 'code': code}
+        if code:
+            by_code[code] = {'rank': rank, 'change_pct': pct, 'name': name}
+
+    print(f"  Loaded {len(by_name)} concept board rankings "
+          f"(top: {all_items[0].get('f14','')} {by_name.get(all_items[0].get('f14',''),{}).get('change_pct','?')}%, "
+          f"bottom: {all_items[-1].get('f14','')} {by_name.get(all_items[-1].get('f14',''),{}).get('change_pct','?')}%)")
+    return by_name, by_code
 
 
 def assign_driving_concept(new_highs):

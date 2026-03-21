@@ -1994,7 +1994,13 @@ def fetch_market_sentiment():
         r = requests.get(ths_heat_url2, timeout=10, headers=ths_headers)
         heat_boards = r.json().get('data', [])
         if heat_boards:
-            top_by_chg = max(heat_boards, key=lambda b: b.get('change', -999))
+            # Filter to concept boards only (885/886), exclude industry (881/884)
+            concept_boards = [b for b in heat_boards
+                              if str(b.get('code', ''))[:3] in ('885', '886')]
+            if concept_boards:
+                top_by_chg = max(concept_boards, key=lambda b: b.get('change', -999))
+            else:
+                top_by_chg = max(heat_boards, key=lambda b: b.get('change', -999))
             sentiment['market_hot_concept'] = top_by_chg.get('name', '')
             sentiment['market_hot_concept_chg'] = round(top_by_chg.get('change', 0), 2)
             print(f"  [THS] 市场最热题材: {sentiment['market_hot_concept']} ({sentiment['market_hot_concept_chg']:+.2f}%)")

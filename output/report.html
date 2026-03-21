@@ -90,17 +90,10 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
   </div>
 </section>
 <!-- MARKET CYCLE INDICATOR -->
-<section class="py-8 px-4 md:px-8 max-w-3xl mx-auto section" id="cycleSection">
-  <div class="card p-6 text-center relative overflow-hidden" id="cycleCard">
-    <div class="absolute inset-0 pointer-events-none" id="cycleBg"></div>
-    <div class="relative z-10">
-      <div class="mono text-xs tracking-[4px] text-gray-500 mb-3">SHORT-TERM CYCLE PHASE</div>
-      <div class="flex items-center justify-center gap-3 mb-2">
-        <div class="flex gap-1" id="cycleDots"></div>
-      </div>
-      <div class="text-4xl md:text-5xl font-black mb-3" id="cyclePhase" style="letter-spacing:6px">--</div>
-      <div class="text-sm text-gray-400 leading-relaxed max-w-lg mx-auto" id="cycleDesc">数据加载中...</div>
-    </div>
+<section class="py-6 px-4 md:px-8 max-w-7xl mx-auto section" id="cycleSection">
+  <div class="flex items-center justify-center gap-4" id="cycleCard">
+    <div class="mono text-xs tracking-[3px] text-gray-500">短线周期</div>
+    <div class="text-3xl md:text-4xl font-black" id="cyclePhase" style="letter-spacing:8px">--</div>
   </div>
 </section>
 
@@ -506,51 +499,12 @@ function fillTable(){
 
 // ===== CYCLE INDICATOR =====
 function renderCycleIndicator(){
-  const phases=['冰点','退潮','回暖','高潮'];
   const phaseColors={'冰点':'#00bfff','退潮':'#8888aa','回暖':'#ffd700','高潮':'#ff4444'};
-  const phaseGlows={'冰点':'0 0 30px rgba(0,191,255,.4)','退潮':'0 0 20px rgba(136,136,170,.3)','回暖':'0 0 30px rgba(255,215,0,.4)','高潮':'0 0 30px rgba(255,68,68,.5)'};
-  const phaseBgs={'冰点':'radial-gradient(ellipse at 50% 50%,rgba(0,191,255,.08),transparent 70%)','退潮':'radial-gradient(ellipse at 50% 50%,rgba(136,136,170,.06),transparent 70%)','回暖':'radial-gradient(ellipse at 50% 50%,rgba(255,215,0,.08),transparent 70%)','高潮':'radial-gradient(ellipse at 50% 50%,rgba(255,68,68,.1),transparent 70%)'};
-
+  const phaseGlows={'冰点':'0 0 20px rgba(0,191,255,.5)','退潮':'0 0 15px rgba(136,136,170,.3)','回暖':'0 0 20px rgba(255,215,0,.5)','高潮':'0 0 20px rgba(255,68,68,.5)'};
   const phase=SENTIMENT.cycle_phase||'--';
-  const desc=SENTIMENT.cycle_description||'暂无数据';
   const color=phaseColors[phase]||'#8888aa';
-
-  // Render phase dots (progress indicator)
-  const dotsEl=document.getElementById('cycleDots');
-  if(dotsEl){
-    dotsEl.innerHTML=phases.map(p=>{
-      const active=p===phase;
-      const c=phaseColors[p];
-      return `<div style="display:flex;flex-direction:column;align-items:center;gap:4px;min-width:56px">
-        <div style="width:${active?14:8}px;height:${active?14:8}px;border-radius:50%;background:${active?c:'rgba(255,255,255,.15)'};${active?'box-shadow:'+phaseGlows[p]:''}; transition:all .3s"></div>
-        <div style="font-size:10px;color:${active?c:'#555'};font-weight:${active?700:400};font-family:'JetBrains Mono',monospace">${p}</div>
-      </div>`;
-    }).join('<div style="flex:1;height:1px;background:rgba(255,255,255,.08);margin:0 2px;align-self:flex-start;margin-top:${6}px"></div>'.replace('${6}','6'));
-    // Add connecting lines between dots
-    const children=[...dotsEl.children];
-    const newHTML=[];
-    for(let i=0;i<children.length;i++){
-      newHTML.push(children[i].outerHTML);
-      if(i<children.length-1) newHTML.push('<div style="flex:1;height:1px;background:rgba(255,255,255,.08);margin-top:6px"></div>');
-    }
-    dotsEl.innerHTML=newHTML.join('');
-  }
-
-  // Phase name
   const phaseEl=document.getElementById('cyclePhase');
   if(phaseEl){phaseEl.textContent=phase;phaseEl.style.color=color;phaseEl.style.textShadow=phaseGlows[phase]||'';}
-
-  // Description
-  const descEl=document.getElementById('cycleDesc');
-  if(descEl) descEl.textContent=desc;
-
-  // Card background
-  const bgEl=document.getElementById('cycleBg');
-  if(bgEl) bgEl.style.background=phaseBgs[phase]||'';
-
-  // Card border glow
-  const cardEl=document.getElementById('cycleCard');
-  if(cardEl){cardEl.style.borderColor=color.replace(')',',0.25)').replace('rgb','rgba');cardEl.style.boxShadow='inset 0 0 40px '+color.replace(')',',0.05)').replace('rgb','rgba');}
 }
 
 // ===== INIT =====

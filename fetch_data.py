@@ -845,8 +845,12 @@ def fetch_stock_concepts(code):
       concept_chg_map: dict {board_id_str: change_pct} for all returned boards
     """
     url = f'https://d.10jqka.com.cn/v2/stockblock/hs_{code}/last.js'
+    ths_headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'Referer': 'https://stockpage.10jqka.com.cn/',
+    }
     try:
-        r = requests.get(url, timeout=TIMEOUT)
+        r = requests.get(url, timeout=TIMEOUT, headers=ths_headers)
         txt = r.text
         # Strip JSONP wrapper: quotebridge_v2_stockblock_hs_XXXXXX_last({...})
         start = txt.index('(') + 1
@@ -888,6 +892,7 @@ def fetch_stock_concepts(code):
         concept_str = '/'.join(concepts) if concepts else ''
         return industry, concept_str, concept_codes, concept_chg_map
     except Exception as e:
+        print(f"  [THS] Failed to fetch concepts for {code}: {e}")
         return None, None, [], {}
 
 
@@ -1431,16 +1436,16 @@ def assign_driving_concept(new_highs):
         # Sort by score descending
         scored_tags.sort(key=lambda x: x[1], reverse=True)
 
-        # Reorder and trim to top 5
-        tags = [t[0] for t in scored_tags[:5]]
+        # Reorder by score descending, keep all concepts (no trim)
+        tags = [t[0] for t in scored_tags]
         s['concept'] = '/'.join(tags)
 
         # Reorder concept_codes to match new tag order
-        s['_concept_codes'] = [t[3] for t in scored_tags[:5]]
+        s['_concept_codes'] = [t[3] for t in scored_tags]
 
         # Store board change_pct for each kept concept (from THS directly)
         board_chgs = []
-        for tag_name, _sc, ths_chg, _code in scored_tags[:5]:
+        for tag_name, _sc, ths_chg, _code in scored_tags:
             if ths_chg is not None:
                 board_chgs.append(str(round(ths_chg, 2)))
             else:

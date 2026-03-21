@@ -407,12 +407,10 @@ const TABLE_COLS=[
   {key:'popularity_rank',label:'热度',fmt:(v,d)=>{
     if(!v||v<=0)return`<span style="color:#555">-</span>`;
     const em=d.em_rank||0,emC=d.em_rank_change||0,ths=d.ths_rank||0,thsC=d.ths_rank_change||0;
-    const clr=v<=10?'#ff4444':v<=30?'#ff8800':v<=50?'#ffcc00':'#aaa';
-    const bestC=ths>0?thsC:emC;
-    const arrow=bestC>0?`<span style="color:#ff4444;font-size:10px">▲${bestC}</span>`:bestC<0?`<span style="color:#00cc66;font-size:10px">▼${Math.abs(bestC)}</span>`:'';
-    const tipParts=[];
-    if(em)tipParts.push('东方财富: 第'+em+'名'+(emC>0?' (↑'+emC+')':emC<0?' (↓'+Math.abs(emC)+')':''));
-    if(ths)tipParts.push('同花顺: 第'+ths+'名'+(thsC>0?' (↑'+thsC+')':thsC<0?' (↓'+Math.abs(thsC)+')':''));
+    const clr=v<=50?'#ff4444':v<=100?'#ff8800':v<=300?'#ffcc00':'#aaa';
+    const arrow=emC>0?`<span style="color:#ff4444;font-size:10px">▲${emC}</span>`:emC<0?`<span style="color:#00cc66;font-size:10px">▼${Math.abs(emC)}</span>`:'';
+    const tipParts=['东方财富人气: 第'+em+'名'+(emC>0?' (↑'+emC+')':emC<0?' (↓'+Math.abs(emC)+')':'')];
+    if(ths)tipParts.push('同花顺热度: 第'+ths+'名'+(thsC>0?' (↑'+thsC+')':thsC<0?' (↓'+Math.abs(thsC)+')':''));
     const tip=tipParts.join('&#10;');
     return`<span class="mono" style="color:${clr};font-weight:700;cursor:help" title="${tip}">${v} ${arrow}</span>`;
   },sort:'num'},

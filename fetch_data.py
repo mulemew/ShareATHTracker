@@ -875,10 +875,9 @@ def fetch_stock_concepts(code):
             concept_chg_map[str(bid)] = chg
 
             if prefix in ('881', '884'):
-                # Industry / sub-industry
+                # Industry / sub-industry — track separately by prefix
                 if name not in BOARD_BLACKLIST and not any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
-                    industries.append(name)
-                    industry_codes.append(str(bid))
+                    industries.append((name, str(bid)))
             elif prefix in ('885', '886'):
                 # Concept board
                 if name in BOARD_BLACKLIST:
@@ -889,8 +888,11 @@ def fetch_stock_concepts(code):
                 concept_codes.append(str(bid))
             # 882 (region) and 883 (index/misc) are skipped
 
-        # Take first industry (884 sub-industry is more specific, 881 is broader)
-        industry = industries[0] if industries else ''
+        # Prefer 884 (sub-industry, more specific) over 881 (broad industry)
+        # Sort: 884 first, then 881, stable within same prefix
+        industries.sort(key=lambda x: (0 if x[1][:3] == '884' else 1))
+        industry = industries[0][0] if industries else ''
+        industry_codes = [ic[1] for ic in industries]
         concept_str = '/'.join(concepts) if concepts else ''
         return industry, concept_str, concept_codes, concept_chg_map, industry_codes
     except Exception as e:

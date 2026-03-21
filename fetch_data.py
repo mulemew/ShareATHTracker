@@ -1195,9 +1195,21 @@ def fetch_concept_board_rankings():
                 by_name[name] = {'rank': rank, 'change_pct': pct, 'code': code}
             if code:
                 by_code[code] = {'rank': rank, 'change_pct': pct, 'name': name}
+
+        # Auto-detect if f3 is scaled (e.g. 235 instead of 2.35)
+        # No single concept board should move more than 25% in a day
+        max_abs = max((abs(v['change_pct']) for v in by_name.values()), default=0)
+        if max_abs > 25:
+            scale = 100.0
+            print(f"  [INFO] Board f3 values appear scaled (max_abs={max_abs:.1f}), dividing by {scale}")
+            for v in by_name.values():
+                v['change_pct'] /= scale
+            for v in by_code.values():
+                v['change_pct'] /= scale
+
         print(f"  Loaded {len(by_name)} concept board rankings "
-              f"(top: {items[0].get('f14','')} {items[0].get('f3',0)}%, "
-              f"bottom: {items[-1].get('f14','')} {items[-1].get('f3',0)}%)")
+              f"(top: {items[0].get('f14','')} {by_name.get(items[0].get('f14',''),{}).get('change_pct','?')}%, "
+              f"bottom: {items[-1].get('f14','')} {by_name.get(items[-1].get('f14',''),{}).get('change_pct','?')}%)")
         return by_name, by_code
     except Exception as e:
         print(f"  [WARN] Failed to fetch concept board rankings: {e}")
@@ -1232,18 +1244,16 @@ def assign_driving_concept(new_highs):
 
     def _get_board_info(tag, concept_codes, tag_idx):
         """Get board ranking info for a concept tag. Returns (rank, board_chg_pct, name) or None."""
+        # Method 1: Exact name match
         if tag in board_ranks_by_name:
             info = board_ranks_by_name[tag]
             return info['rank'], info['change_pct'], tag
+        # Method 2: Exact board code match
         if concept_codes and 0 <= tag_idx < len(concept_codes):
             bc = concept_codes[tag_idx]
-            if bc in board_ranks_by_code:
+            if bc and bc in board_ranks_by_code:
                 info = board_ranks_by_code[bc]
                 return info['rank'], info['change_pct'], info['name']
-        # Substring match as last resort
-        for bname, binfo in board_ranks_by_name.items():
-            if tag in bname or bname in tag:
-                return binfo['rank'], binfo['change_pct'], bname
         return None
 
     def _score_concept(tag, tag_idx, concept_codes, stock_chg):
@@ -1335,10 +1345,28 @@ def assign_driving_concept(new_highs):
             s['driving_concept'] = s.get('industry', '')
             s['driving_concept_rank'] = -1
 
+    # Debug: count board matches and sample unmatched names
+    board_matched = 0
+    board_unmatched = 0
+    unmatched_samples = set()
+    for s in new_highs:
+        tags = (s.get('concept', '') or '').split('/')
+        chgs = (s.get('concept_board_chg', '') or '').split('/')
+        for j, c in enumerate(chgs):
+            if c and c != '':
+                board_matched += 1
+            else:
+                board_unmatched += 1
+                if j < len(tags) and len(unmatched_samples) < 10:
+                    unmatched_samples.add(tags[j].strip())
+
     total = len(new_highs)
     print(f"  Driving concepts assigned: {scored_driving}/{total} "
           f"(board rankings available: {len(board_ranks_by_name)}, "
-          f"peer concepts tracked: {len(concept_peer_count)})")
+          f"peer concepts tracked: {len(concept_peer_count)}, "
+          f"board_chg matched: {board_matched}, unmatched: {board_unmatched})")
+    if unmatched_samples:
+        print(f"  Sample unmatched concept names: {', '.join(list(unmatched_samples)[:10])}")
     return new_highs
 
 

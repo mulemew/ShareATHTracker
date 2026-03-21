@@ -2238,8 +2238,12 @@ def main():
     # Assign driving concept (depends on concepts being available)
     new_highs, board_ranks, hottest = assign_driving_concept(new_highs)
 
-    # Add hottest info to sentiment
+    # Add hottest info to sentiment and re-save
     sentiment.update(hottest)
+    sentiment_file = os.path.join(_DIR, 'market_sentiment.json')
+    with open(sentiment_file, 'w') as f:
+        json.dump(sentiment, f, ensure_ascii=False, indent=2)
+    print(f"  Sentiment updated with hottest data and re-saved")
 
     # Save board rankings for frontend treemap (from THS data)
     # Keyed by BOTH board name AND THS board ID for flexible frontend lookup

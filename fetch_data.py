@@ -1521,13 +1521,7 @@ def assign_driving_concept(new_highs):
           f"board_chg matched: {board_matched}, unmatched: {board_unmatched})")
 
     # --- Compute ATH "hottest" summary values ---
-    # Market hottest industry: highest change_pct from THS industry boards across ATH stocks
-    market_hot_industry = ''
-    market_hot_industry_chg = -999
-    for bid, info in ths_industry_pool.items():
-        if info['chg'] > market_hot_industry_chg:
-            market_hot_industry_chg = info['chg']
-            market_hot_industry = info['name']
+    # Market hottest industry: now fetched via fetch_ths_industry_ranking() in fetch_market_sentiment()
 
     # ATH hottest industry: most new-high stocks
     industry_count = {}
@@ -1543,15 +1537,12 @@ def assign_driving_concept(new_highs):
     ath_hot_concept_cnt = concept_peer_count.get(ath_hot_concept, 0)
 
     hottest = {
-        'market_hot_industry': market_hot_industry,
-        'market_hot_industry_chg': round(market_hot_industry_chg, 2) if market_hot_industry else 0,
         'ath_hot_industry': ath_hot_industry,
         'ath_hot_industry_cnt': ath_hot_industry_cnt,
         'ath_hot_concept': ath_hot_concept,
         'ath_hot_concept_cnt': ath_hot_concept_cnt,
     }
-    print(f"  Hottest: market industry={market_hot_industry}({market_hot_industry_chg:+.2f}%), "
-          f"ATH industry={ath_hot_industry}({ath_hot_industry_cnt}), "
+    print(f"  Hottest: ATH industry={ath_hot_industry}({ath_hot_industry_cnt}), "
           f"ATH concept={ath_hot_concept}({ath_hot_concept_cnt})")
 
     # Return board_ranks for frontend treemap (keyed by name, with id and change_pct)
@@ -1787,6 +1778,63 @@ def fetch_popularity(new_highs):
     return new_highs
 
 
+def fetch_ths_industry_ranking():
+    """Fetch all THS industry boards (881xxx) and return sorted by change_pct.
+    Uses concurrent requests to d.10jqka.com.cn/v4/time/bk_{code}/last.js.
+    Returns list of (code, name, change_pct) sorted descending by change_pct.
+    """
+    THS_INDUSTRY_CODES = [
+        '881101','881102','881103','881105','881107','881108','881109','881112',
+        '881114','881115','881116','881117','881118','881121','881122','881123',
+        '881124','881125','881126','881128','881129','881130','881131','881132',
+        '881133','881134','881135','881136','881137','881138','881139','881140',
+        '881141','881142','881143','881144','881145','881146','881148','881149',
+        '881151','881152','881153','881155','881156','881157','881158','881159',
+        '881160','881162','881164','881165','881166','881167','881168','881169',
+        '881170','881171','881172','881173','881174','881175','881177','881178',
+        '881179','881180','881181','881182','881263','881264','881265','881266',
+        '881267','881268','881269','881270','881271','881272','881273','881274',
+        '881275','881276','881277','881278','881279','881280','881281','881282',
+        '881283','881284',
+    ]
+    ths_headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'Referer': 'https://stockpage.10jqka.com.cn/',
+    }
+
+    def _fetch_one(code):
+        try:
+            url = f'https://d.10jqka.com.cn/v4/time/bk_{code}/last.js'
+            r = requests.get(url, headers=ths_headers, timeout=10)
+            m = re.search(r'\((\{.*)\)', r.text)
+            if m:
+                data = json.loads(m.group(1))
+                info = data.get(f'bk_{code}', {})
+                name = info.get('name', '')
+                pre = float(info.get('pre', 0))
+                data_str = info.get('data', '')
+                if data_str and pre:
+                    last_entry = data_str.split(';')[-1]
+                    last_price = float(last_entry.split(',')[1])
+                    chg_pct = (last_price - pre) / pre * 100
+                    return (code, name, round(chg_pct, 2))
+        except Exception:
+            pass
+        return None
+
+    results = []
+    with ThreadPoolExecutor(max_workers=15) as pool:
+        results = list(pool.map(_fetch_one, THS_INDUSTRY_CODES))
+    results = [r for r in results if r]
+    results.sort(key=lambda x: x[2], reverse=True)
+    print(f"  [THS] 行业板块排名: 获取{len(results)}/{len(THS_INDUSTRY_CODES)}个行业")
+    if results:
+        print(f"  [THS] Top3: {results[0][1]}({results[0][2]:+.2f}%), "
+              f"{results[1][1]}({results[1][2]:+.2f}%), "
+              f"{results[2][1]}({results[2][2]:+.2f}%)")
+    return results
+
+
 def fetch_market_sentiment():
     """Fetch market sentiment indicators.
     Primary source: THS (同花顺) limit-up/down/broken/continuous pools.
@@ -1953,7 +2001,18 @@ def fetch_market_sentiment():
     except Exception as e:
         print(f"  [WARN] Failed to fetch market hottest concept: {e}")
 
-    # 7. Detect cycle phase
+    # 7. Market hottest industry from THS full-market industry ranking
+    try:
+        industry_ranking = fetch_ths_industry_ranking()
+        if industry_ranking:
+            top = industry_ranking[0]
+            sentiment['market_hot_industry'] = top[1]
+            sentiment['market_hot_industry_chg'] = top[2]
+            print(f"  [THS] 市场最热行业: {top[1]} ({top[2]:+.2f}%)")
+    except Exception as e:
+        print(f"  [WARN] Failed to fetch THS industry ranking: {e}")
+
+    # 8. Detect cycle phase
     phase, description = detect_market_cycle(sentiment)
     sentiment['cycle_phase'] = phase
     sentiment['cycle_description'] = description

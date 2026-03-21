@@ -7,6 +7,7 @@ A股历史新高雷达 - Hugging Face Spaces (FastAPI) 入口
 
 import os
 import sys
+import subprocess
 import threading
 import traceback
 import logging
@@ -25,6 +26,10 @@ CST = timezone(timedelta(hours=8))
 SCAN_INTERVAL_SECONDS = 60
 KEEP_ALIVE_URL = "https://huggingface.co/spaces/kuailedubage/AShareATHTracker"
 KEEP_ALIVE_INTERVAL_SECONDS = 300
+
+# EdgeOne Pages deployment config
+EDGEONE_TOKEN = "REDACTED"
+EDGEONE_PROJECT = "ashare-ath-tracker"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
@@ -99,6 +104,43 @@ def _is_trading_window() -> bool:
 
 
 # ---------------------------------------------------------------------------
+# EdgeOne Pages deployment
+# ---------------------------------------------------------------------------
+def deploy_to_edgeone():
+    """Deploy index.html to EdgeOne Pages. Non-blocking — errors are logged but
+    do not affect the scan pipeline."""
+    if not os.path.exists(INDEX_FILE):
+        log.warning("EdgeOne deploy skipped: index.html not found")
+        return
+    try:
+        deploy_dir = os.path.join(BASE_DIR, "_edgeone_deploy")
+        os.makedirs(deploy_dir, exist_ok=True)
+        # Copy index.html to a clean deploy directory
+        import shutil
+        shutil.copy2(INDEX_FILE, os.path.join(deploy_dir, "index.html"))
+
+        result = subprocess.run(
+            ["edgeone", "pages", "deploy", deploy_dir,
+             "-n", EDGEONE_PROJECT, "-t", EDGEONE_TOKEN],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode == 0:
+            # Extract deploy URL from output
+            for line in result.stdout.splitlines():
+                if line.startswith("EDGEONE_DEPLOY_URL="):
+                    url = line.split("=", 1)[1]
+                    log.info(f"EdgeOne Pages deployed: {url}")
+                    break
+            else:
+                log.info("EdgeOne Pages deploy succeeded")
+        else:
+            log.error(f"EdgeOne deploy failed (rc={result.returncode}): "
+                       f"{result.stderr or result.stdout}")
+    except Exception as e:
+        log.error(f"EdgeOne deploy error: {e}")
+
+
+# ---------------------------------------------------------------------------
 # Core scan pipeline
 # ---------------------------------------------------------------------------
 def run_scan() -> str:
@@ -118,6 +160,9 @@ def run_scan() -> str:
 
         fetch_data.main()
         generate_report.main()
+
+        # Deploy to EdgeOne Pages
+        deploy_to_edgeone()
 
         now_str = _now_cst().strftime("%Y-%m-%d %H:%M:%S")
         status = f"最近更新: {now_str} CST {trading_note}"

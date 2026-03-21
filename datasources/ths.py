@@ -462,7 +462,7 @@ def fetch_top_heat_theme():
 
 def fetch_market_hot_concept():
     """Fetch market hottest concept from THS block_top.
-    Returns (name, change_pct) or (None, None) on failure.
+    Returns (name, change_pct, limit_up_num) or (None, None, 0) on failure.
     """
     try:
         url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
@@ -477,8 +477,9 @@ def fetch_market_hot_concept():
                 top_by_chg = max(heat_boards, key=lambda b: b.get('change', -999))
             name = top_by_chg.get('name', '')
             chg = round(top_by_chg.get('change', 0), 2)
-            print(f"  [THS] 市场最热题材: {name} ({chg:+.2f}%)")
-            return name, chg
+            lu_num = top_by_chg.get('limit_up_num', 0) or 0
+            print(f"  [THS] 市场最热题材: {name} ({chg:+.2f}%, 涨停{lu_num}只)")
+            return name, chg, lu_num
     except Exception as e:
         print(f"  [WARN] Failed to fetch market hottest concept: {e}")
-    return None, None
+    return None, None, 0

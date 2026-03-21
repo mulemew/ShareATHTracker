@@ -497,10 +497,11 @@ def fetch_market_sentiment_data():
         sentiment['top_heat_detail'] = heat_info['detail']
 
     # 6. 市场最热概念 (THS)
-    hot_name, hot_chg = ths.fetch_market_hot_concept()
+    hot_name, hot_chg, hot_lu_num = ths.fetch_market_hot_concept()
     if hot_name:
         sentiment['market_hot_concept'] = hot_name
         sentiment['market_hot_concept_chg'] = hot_chg
+        sentiment['market_hot_concept_lu_num'] = hot_lu_num
 
     # 7. 市场最热行业 (THS)
     try:

@@ -255,7 +255,7 @@ function renderKPI(){
     {label:'最多连续新高',value:maxConsec+'天',color:C.cyan},
     {label:'市场最热行业',value:SENTIMENT.market_hot_industry||'-',color:C.purple,tip:SENTIMENT.market_hot_industry_chg?'板块涨跌: '+(SENTIMENT.market_hot_industry_chg>=0?'+':'')+SENTIMENT.market_hot_industry_chg+'%':''},
     {label:'新高最热行业',value:SENTIMENT.ath_hot_industry||'-',color:C.cyan,tip:SENTIMENT.ath_hot_industry_cnt?SENTIMENT.ath_hot_industry_cnt+'只新高股':''},
-    {label:'市场最热题材',value:SENTIMENT.market_hot_concept||'-',color:C.red,tip:SENTIMENT.market_hot_concept_chg?'板块涨跌: '+(SENTIMENT.market_hot_concept_chg>=0?'+':'')+SENTIMENT.market_hot_concept_chg+'%':''},
+    {label:'市场最热题材',value:SENTIMENT.market_hot_concept||'-',color:C.red,tip:SENTIMENT.market_hot_concept_chg?'板块涨跌: '+(SENTIMENT.market_hot_concept_chg>=0?'+':'')+SENTIMENT.market_hot_concept_chg+'%'+(SENTIMENT.market_hot_concept_lu_num?' · 涨停'+SENTIMENT.market_hot_concept_lu_num+'只':''):''},
     {label:'新高最热题材',value:SENTIMENT.ath_hot_concept||'-',color:C.mag,tip:SENTIMENT.ath_hot_concept_cnt?SENTIMENT.ath_hot_concept_cnt+'只新高股':''},
     {label:'平均换手率',value:avgTurnover+'%',color:C.pink},
     {label:'总市值',value:totalMcap+'亿',color:C.gold},

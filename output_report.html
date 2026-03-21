@@ -303,6 +303,7 @@ function renderTreemap(){
     return null;
   }
   const treeData=Object.entries(conceptMap)
+    .filter(([,info])=>info.count>=2)
     .sort((a,b)=>b[1].count-a[1].count)
     .map(([tag,info])=>{
       const avgChg=+(info.totalChg/info.count).toFixed(2);

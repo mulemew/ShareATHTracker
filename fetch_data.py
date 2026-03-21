@@ -421,10 +421,8 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
         pass
 
     return results
-def fetch_all_concepts(new_highs):
-    """Fetch industry & concept for all new-high stocks from THS."""
-    results = aggregator.fetch_all_concepts_batch(new_highs)
-
+def _apply_concepts(new_highs, results):
+    """Apply fetched concept data to new-high stocks."""
     updated = 0
     for s in new_highs:
         if s['code'] in results:
@@ -440,25 +438,40 @@ def fetch_all_concepts(new_highs):
                 s['_concept_chg_map'] = chg_map
             if ind_codes:
                 s['_industry_codes'] = ind_codes
-
     return new_highs
-def fetch_free_float_turnover(new_highs):
-    """Fetch actual turnover rate based on free-float shares."""
-    results = aggregator.fetch_free_float_turnover_batch(new_highs)
 
+
+def _apply_turnover(new_highs, results):
+    """Apply fetched turnover data to new-high stocks."""
     for s in new_highs:
         if s['code'] in results:
             s['turnover'] = results[s['code']]
-
     return new_highs
+
+
+def _apply_announcements(new_highs, results):
+    """Apply fetched announcement data to new-high stocks."""
+    for s in new_highs:
+        s['recent_announcements'] = results.get(s['code'], [])
+    return new_highs
+
+
+def fetch_all_concepts(new_highs):
+    """Fetch industry & concept for all new-high stocks from THS."""
+    results = aggregator.fetch_all_concepts_batch(new_highs)
+    return _apply_concepts(new_highs, results)
+
+
+def fetch_free_float_turnover(new_highs):
+    """Fetch actual turnover rate based on free-float shares."""
+    results = aggregator.fetch_free_float_turnover_batch(new_highs)
+    return _apply_turnover(new_highs, results)
+
+
 def fetch_stock_announcements(new_highs, days=14):
     """Fetch recent announcements AND news for each new-high stock."""
     results = aggregator.fetch_announcements_batch(new_highs, days)
-
-    for s in new_highs:
-        s['recent_announcements'] = results.get(s['code'], [])
-
-    return new_highs
+    return _apply_announcements(new_highs, results)
 def assign_driving_concept(new_highs):
     """For each stock, determine the most relevant 'driving concept' today."""
     print("Determining driving concept for each stock...")
@@ -920,11 +933,11 @@ def main():
     # Step 6: Extra metrics
     new_highs = add_extra_metrics(new_highs, daily_klines_cache)
 
-    # Step 7-10: Fetch concepts, turnover, announcements
-    print("Fetching data (THS concepts, EM turnover, EM announcements)...")
-    new_highs = fetch_all_concepts(new_highs)
-    new_highs = fetch_free_float_turnover(new_highs)
-    new_highs = fetch_stock_announcements(new_highs, 14)
+    # Step 7-10: Fetch concepts, turnover, announcements (parallel)
+    concepts_res, turnover_res, ann_res = aggregator.fetch_enrichment_parallel(new_highs, ann_days=14)
+    new_highs = _apply_concepts(new_highs, concepts_res)
+    new_highs = _apply_turnover(new_highs, turnover_res)
+    new_highs = _apply_announcements(new_highs, ann_res)
 
     # Assign driving concept
     new_highs, board_ranks, hottest = assign_driving_concept(new_highs)

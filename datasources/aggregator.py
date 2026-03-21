@@ -292,6 +292,32 @@ def fetch_announcements_batch(stocks, days=14):
 
 
 # =====================================================================
+#  批量enrichment并行调度 (概念 + 换手率 + 公告)
+# =====================================================================
+
+def fetch_enrichment_parallel(stocks, ann_days=14):
+    """并行获取概念、换手率、公告三类数据。
+
+    Args:
+        stocks: [{'code': ..., 'turnover': ..., ...}, ...]
+        ann_days: 公告回溯天数
+    Returns:
+        (concepts_result, turnover_result, announcements_result)
+    """
+    print("Fetching concepts, turnover, announcements in parallel...")
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        f_concepts = executor.submit(fetch_all_concepts_batch, stocks)
+        f_turnover = executor.submit(fetch_free_float_turnover_batch, stocks)
+        f_ann = executor.submit(fetch_announcements_batch, stocks, ann_days)
+
+        concepts_result = f_concepts.result()
+        turnover_result = f_turnover.result()
+        announcements_result = f_ann.result()
+
+    return concepts_result, turnover_result, announcements_result
+
+
+# =====================================================================
 #  人气排名 (东方财富 + 同花顺)
 # =====================================================================
 

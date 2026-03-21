@@ -1311,6 +1311,13 @@ def assign_driving_concept(new_highs):
         tags = [t[0] for t in scored_tags[:5]]
         s['concept'] = '/'.join(tags)
 
+        # Store board change_pct for each kept concept (for frontend treemap)
+        # Format: "chg1/chg2/chg3..." aligned with concept tags
+        board_chgs = []
+        for tag_name, _sc, binfo in scored_tags[:5]:
+            board_chgs.append(str(round(binfo[1], 2)) if binfo else '')
+        s['concept_board_chg'] = '/'.join(board_chgs)
+
         # Driving concept = highest scoring tag
         if scored_tags:
             best_tag, best_score, best_board_info = scored_tags[0]

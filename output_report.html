@@ -273,16 +273,21 @@ function renderTreemap(){
   const conceptMap={};
   DATA.forEach(d=>{
     if(!d.concept)return;
-    d.concept.split('/').forEach(tag=>{
+    const tags=d.concept.split('/');
+    const boardChgs=(d.concept_board_chg||'').split('/');
+    tags.forEach((tag,i)=>{
       tag=tag.trim();if(!tag)return;
-      if(!conceptMap[tag])conceptMap[tag]={count:0,stockDetails:[],totalChg:0,totalScore:0};
+      if(!conceptMap[tag])conceptMap[tag]={count:0,stockDetails:[],totalChg:0,totalScore:0,boardChg:null};
       conceptMap[tag].count++;
       conceptMap[tag].stockDetails.push({name:d.name,chg:d.change_pct,score:d.strength_score});
       conceptMap[tag].totalChg+=d.change_pct;
       conceptMap[tag].totalScore+=d.strength_score;
+      // Store board's own change_pct (first seen wins, all should be same)
+      if(conceptMap[tag].boardChg===null&&boardChgs[i]&&boardChgs[i]!==''){
+        conceptMap[tag].boardChg=parseFloat(boardChgs[i]);
+      }
     });
   });
-  // Color helper: map avgChg to red/green
   function chgColor(avg){
     if(avg>=0){const t=Math.min(avg/12,1);const r=Math.round(120+135*t);const g=Math.round(60*(1-t));return `rgb(${r},${g},${Math.round(30*(1-t))})`}
     else{const t=Math.min(Math.abs(avg)/12,1);const g=Math.round(100+155*t);const r=Math.round(60*(1-t));return `rgb(${r},${g},${Math.round(30*(1-t))})`}
@@ -292,11 +297,12 @@ function renderTreemap(){
     .map(([tag,info])=>{
       const avgChg=+(info.totalChg/info.count).toFixed(2);
       const avgScore=+(info.totalScore/info.count).toFixed(1);
-      return {name:tag,value:info.count,avgChg,avgScore,
+      const boardChg=info.boardChg;
+      return {name:tag,value:info.count,avgChg,avgScore,boardChg,
         stockDetails:info.stockDetails,
-        itemStyle:{color:chgColor(avgChg)}}
+        itemStyle:{color:chgColor(boardChg!==null?boardChg:avgChg)}}
     });
-  c.setOption({...eTheme,title:{text:'题材概念热力矩阵',subtext:'面积=出现次数 · 颜色=平均涨跌幅（红涨绿跌）',left:'center',...eTheme.title,subtextStyle:{color:'#666'}},tooltip:{...eTheme.tooltip,formatter:p=>{const d=p.data;if(!d.stockDetails)return d.name;const list=d.stockDetails.map(s=>`<span style="color:${s.chg>=0?'#ff4444':'#00cc66'}">${s.name} ${s.chg>=0?'+':''}${s.chg.toFixed(2)}%</span> 强度:${s.score}`).join('<br>');return `<div style="font-size:14px;font-weight:700;margin-bottom:4px;color:${C.cyan}">${d.name}</div><div>数量: <b>${d.value}</b>只 · 平均涨幅: <span style="color:${d.avgChg>=0?'#ff4444':'#00cc66'}">${d.avgChg>=0?'+':''}${d.avgChg}%</span></div><div style="margin-top:4px;font-size:11px;line-height:1.6">${list}</div>`}},series:[{type:'treemap',roam:false,nodeClick:false,width:'95%',height:'85%',top:55,breadcrumb:{show:false},data:treeData,label:{show:true,formatter:p=>{const avg=p.data.avgChg;return `${p.name}\n${avg>=0?'+':''}${avg}%`},fontSize:12,color:'#e0e0ff',fontWeight:600,lineHeight:18},itemStyle:{borderRadius:4,borderColor:'rgba(255,255,255,.15)',borderWidth:2,gapWidth:3},levels:[{itemStyle:{gapWidth:3,borderWidth:2}}]}]});
+  c.setOption({...eTheme,title:{text:'题材概念热力矩阵',subtext:'面积=新高股数量 · 颜色=板块涨跌幅（红涨绿跌）',left:'center',...eTheme.title,subtextStyle:{color:'#666'}},tooltip:{...eTheme.tooltip,formatter:p=>{const d=p.data;if(!d.stockDetails)return d.name;const bc=d.boardChg!==null?`<div>板块涨跌: <span style="color:${d.boardChg>=0?'#ff4444':'#00cc66'}">${d.boardChg>=0?'+':''}${d.boardChg}%</span></div>`:'';const list=d.stockDetails.map(s=>`<span style="color:${s.chg>=0?'#ff4444':'#00cc66'}">${s.name} ${s.chg>=0?'+':''}${s.chg.toFixed(2)}%</span> 强度:${s.score}`).join('<br>');return `<div style="font-size:14px;font-weight:700;margin-bottom:4px;color:${C.cyan}">${d.name}</div>${bc}<div>数量: <b>${d.value}</b>只 · 平均涨幅: <span style="color:${d.avgChg>=0?'#ff4444':'#00cc66'}">${d.avgChg>=0?'+':''}${d.avgChg}%</span></div><div style="margin-top:4px;font-size:11px;line-height:1.6">${list}</div>`}},series:[{type:'treemap',roam:false,nodeClick:false,width:'95%',height:'85%',top:55,breadcrumb:{show:false},data:treeData,label:{show:true,formatter:p=>{const avg=p.data.avgChg;return `${p.name}\n${avg>=0?'+':''}${avg}%`},fontSize:12,color:'#e0e0ff',fontWeight:600,lineHeight:18},itemStyle:{borderRadius:4,borderColor:'rgba(255,255,255,.15)',borderWidth:2,gapWidth:3},levels:[{itemStyle:{gapWidth:3,borderWidth:2}}]}]});
   return c;
 }
 

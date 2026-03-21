@@ -1433,6 +1433,58 @@ def main():
     # Step 0a: Fetch market sentiment
     print("Fetching market sentiment...")
     sentiment = fetch_market_sentiment()
+
+    # Track consecutive ice days using history file
+    from datetime import date
+    history_file = os.path.join(_DIR, 'sentiment_history.json')
+    today_date = date.today().strftime('%Y-%m-%d')
+    history = []
+    if os.path.exists(history_file):
+        try:
+            with open(history_file, 'r') as f:
+                history = json.load(f)
+        except Exception:
+            history = []
+
+    # Count consecutive ice days from history (before today)
+    ice_consecutive = 0
+    if sentiment['cycle_phase'] == '冰点':
+        ice_consecutive = 1  # today counts as 1
+        # Walk backwards through history
+        for entry in reversed(history):
+            if entry.get('date') == today_date:
+                continue  # skip today if already recorded
+            if entry.get('cycle_phase') == '冰点':
+                ice_consecutive += 1
+            else:
+                break
+
+    sentiment['ice_consecutive'] = ice_consecutive
+
+    # Update display phase for consecutive ice
+    if ice_consecutive >= 2:
+        num_map = {2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 7: '七', 8: '八', 9: '九', 10: '十'}
+        prefix = num_map.get(ice_consecutive, str(ice_consecutive))
+        sentiment['display_phase'] = f'{prefix}冰'
+    else:
+        sentiment['display_phase'] = sentiment['cycle_phase']
+
+    print(f"  Consecutive ice days: {ice_consecutive}, display: {sentiment['display_phase']}")
+
+    # Append today's record to history (deduplicate by date)
+    history = [e for e in history if e.get('date') != today_date]
+    history.append({
+        'date': today_date,
+        'cycle_phase': sentiment['cycle_phase'],
+        'limit_up': sentiment['limit_up'],
+        'limit_down': sentiment['limit_down'],
+        'advance_decline_ratio': sentiment['advance_decline_ratio'],
+    })
+    # Keep last 60 days only
+    history = history[-60:]
+    with open(history_file, 'w') as f:
+        json.dump(history, f, ensure_ascii=False, indent=2)
+
     sentiment_file = os.path.join(_DIR, 'market_sentiment.json')
     with open(sentiment_file, 'w') as f:
         json.dump(sentiment, f, ensure_ascii=False, indent=2)

@@ -9,8 +9,11 @@ Step 3: 对创新高的股票获取日K线，计算各项指标
 
 import json
 import os
+import logging
 
 from datasources import aggregator
+
+logger = logging.getLogger('fetch_data')
 
 # --- Config ---
 _DIR = os.path.dirname(os.path.abspath(__file__))
@@ -294,8 +297,8 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
         stock['strength_score'] = round(min(score, 100), 1)
 
         results.append(stock)
-      except Exception:
-        pass
+      except Exception as e:
+        logger.warning(f"calculate_metrics failed for {stock.get('code', '?')}: {e}")
 
     return results
 def add_extra_metrics(new_highs, daily_klines_cache=None):
@@ -327,7 +330,8 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
                 dates.append(k[0])
                 closes.append(float(k[2]))
                 highs.append(float(k[3]))
-            except Exception:
+            except Exception as e:
+                logger.debug(f"Bad kline data for {code}: {e}")
                 continue
 
         n = len(highs)
@@ -364,7 +368,8 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
                 prev_dt = datetime.strptime(prev_date_str, '%Y-%m-%d')
                 stock['days_since_prev_ath'] = (today_dt - prev_dt).days
                 stock['prev_ath_date'] = prev_date_str
-            except Exception:
+            except Exception as e:
+                logger.warning(f"Date parse failed for {code} prev_ath: {e}")
                 stock['days_since_prev_ath'] = -1
         else:
             prev_ath_month = stock.get('_monthly_ath_excl_date', '')
@@ -374,7 +379,8 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
                     prev_dt = datetime.strptime(prev_ath_month, '%Y-%m-%d')
                     stock['days_since_prev_ath'] = (today_dt - prev_dt).days
                     stock['prev_ath_date'] = prev_ath_month
-                except Exception:
+                except Exception as e:
+                    logger.warning(f"Date parse failed for {code} monthly_ath: {e}")
                     stock['days_since_prev_ath'] = -1
             else:
                 stock['days_since_prev_ath'] = -1
@@ -417,8 +423,8 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
         stock['broke_ma20_after_ath'] = broke_ma20
 
         results.append(stock)
-      except Exception:
-        pass
+      except Exception as e:
+        logger.warning(f"add_extra_metrics failed for {stock.get('code', '?')}: {e}")
 
     return results
 def _apply_concepts(new_highs, results):
@@ -800,7 +806,8 @@ def main():
         try:
             with open(history_file, 'r') as f:
                 history = json.load(f)
-        except Exception:
+        except Exception as e:
+            logger.warning(f"Failed to load sentiment history: {e}")
             history = []
 
     sentiment_is_empty = (sentiment['limit_up'] == 0 and sentiment['advance'] == 0

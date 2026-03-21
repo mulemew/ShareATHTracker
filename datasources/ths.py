@@ -8,7 +8,7 @@
 import json
 import re
 
-from datasources import session, TIMEOUT, logger, BATCH_TIMEOUT_MEDIUM, BATCH_TIMEOUT_MINI
+from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, BATCH_TIMEOUT_MEDIUM, BATCH_TIMEOUT_MINI
 
 # --- Headers ---
 THS_HEADERS = {
@@ -148,7 +148,7 @@ def fetch_concept_heat():
 
     # --- Fetch today's heat data ---
     try:
-        r = session.get(base_url, timeout=15, headers=THS_DATA_HEADERS)
+        r = session.get(base_url, timeout=TIMEOUT_LONG, headers=THS_DATA_HEADERS)
         data = r.json()
         boards = data.get('data', [])
         if not boards:
@@ -195,7 +195,7 @@ def fetch_concept_heat():
             continue
         date_str = day_cursor.strftime('%Y%m%d')
         try:
-            r = session.get(f'{base_url}&date={date_str}', timeout=10, headers=THS_DATA_HEADERS)
+            r = session.get(f'{base_url}&date={date_str}', timeout=TIMEOUT_LONG, headers=THS_DATA_HEADERS)
             data = r.json()
             boards = data.get('data', [])
             if boards:
@@ -355,7 +355,7 @@ def fetch_industry_ranking():
     def _fetch_one(code):
         try:
             url = f'https://d.10jqka.com.cn/v4/time/bk_{code}/last.js'
-            r = session.get(url, headers=THS_HEADERS, timeout=10)
+            r = session.get(url, headers=THS_HEADERS, timeout=TIMEOUT_LONG)
             m = re.search(r'\((\{.*)\)', r.text)
             if m:
                 data = json.loads(m.group(1))
@@ -442,7 +442,7 @@ def fetch_top_heat_theme():
     """
     try:
         url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
-        r = session.get(url, timeout=10, headers=THS_DATA_HEADERS)
+        r = session.get(url, timeout=TIMEOUT_LONG, headers=THS_DATA_HEADERS)
         heat_boards = r.json().get('data', [])
         if heat_boards:
             top = heat_boards[0]
@@ -466,7 +466,7 @@ def fetch_market_hot_concept():
     """
     try:
         url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
-        r = session.get(url, timeout=10, headers=THS_DATA_HEADERS)
+        r = session.get(url, timeout=TIMEOUT_LONG, headers=THS_DATA_HEADERS)
         heat_boards = r.json().get('data', [])
         if heat_boards:
             concept_boards = [b for b in heat_boards

@@ -17,7 +17,8 @@ logger = logging.getLogger('datasources')
 # --- Config ---
 MAX_WORKERS = 30
 POOL_SIZE = 100
-TIMEOUT = 8
+TIMEOUT = 8       # 普通 API 请求
+TIMEOUT_LONG = 15 # 数据量较大的 API 请求 (板块排名、热度等)
 
 # --- 批量任务超时 (秒) ---
 # 用于 ThreadPoolExecutor as_completed / future.result 的整体超时

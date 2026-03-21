@@ -8,7 +8,7 @@
 import json
 import urllib.parse
 
-from datasources import session, TIMEOUT, logger
+from datasources import session, TIMEOUT, TIMEOUT_LONG, logger
 
 EM_HEADERS = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
 
@@ -212,7 +212,7 @@ def fetch_concept_board_rankings():
                f'?fields=f2,f3,f12,f14&pn={pn}&pz={page_size}'
                f'&fid=f3&po=1&fs=m:90+t:3')
         try:
-            r = session.get(url, timeout=15)
+            r = session.get(url, timeout=TIMEOUT_LONG)
             data = r.json()
             items = (data.get('data') or {}).get('diff', [])
             if isinstance(items, dict):

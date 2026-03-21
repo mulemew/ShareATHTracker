@@ -1221,13 +1221,14 @@ def _fetch_eastmoney_popularity():
 def _fetch_ths_stock_rank(code, today_str, yesterday_str):
     """Fetch THS hot rank for a single stock (today + yesterday for rank change).
     Uses https://eq.10jqka.com.cn/earlyInterpret API.
-    Returns dict with ths_rank, ths_rank_change, ths_hot_value.
+    Returns dict with ths_rank, ths_rank_change, ths_hot_value, ths_news.
     """
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'Referer': 'https://www.10jqka.com.cn/',
     }
-    result = {'ths_rank': 0, 'ths_rank_change': 0, 'ths_hot_value': '0', 'ths_analysis': ''}
+    result = {'ths_rank': 0, 'ths_rank_change': 0, 'ths_hot_value': '0',
+              'ths_analysis': '', 'ths_news': []}
 
     try:
         url = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
@@ -1237,7 +1238,22 @@ def _fetch_ths_stock_rank(code, today_str, yesterday_str):
         info = data.get('stockInfo', {})
         today_rank = int(info.get('hotRank', 0))
         result['ths_rank'] = today_rank
-        result['ths_hot_value'] = info.get('volume', '0')  # 成交额
+        result['ths_hot_value'] = info.get('volume', '0')
+
+        # Extract news titles
+        news_section = data.get('news', {})
+        news_items = []
+        for n in news_section.get('news', []):
+            title = n.get('title', '').strip()
+            source = n.get('source', '').strip()
+            if title:
+                news_items.append(f'[{source}] {title}' if source else title)
+        for e in news_section.get('event', []):
+            title = e.get('title', '').strip()
+            cate = e.get('cateName', '').strip()
+            if title:
+                news_items.append(f'[{cate}] {title}' if cate else title)
+        result['ths_news'] = news_items
     except Exception:
         return result
 
@@ -1318,6 +1334,11 @@ def fetch_popularity(new_highs):
         stock['ths_rank_change'] = ths.get('ths_rank_change', 0)
         stock['ths_hot_value'] = ths.get('ths_hot_value', '0')
         stock['ths_analysis'] = ths.get('ths_analysis', '')
+
+        # Merge THS news into recent_announcements (news first, then existing announcements)
+        ths_news = ths.get('ths_news', [])
+        existing = stock.get('recent_announcements', [])
+        stock['recent_announcements'] = ths_news + existing
 
         # Composite: best rank from either platform (lower = hotter)
         ranks = [r for r in [em.get('em_rank', 0), ths.get('ths_rank', 0)] if r > 0]

@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+数据源: 同花顺 (10jqka.com.cn)
+提供: 股票概念/行业标签、概念热度、个股热度排名、行业排名、涨跌停池
+"""
+
+import json
+import re
+
+from datasources import session, TIMEOUT
+
+# --- Headers ---
+THS_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    'Referer': 'https://stockpage.10jqka.com.cn/',
+}
+THS_DATA_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    'Referer': 'https://data.10jqka.com.cn/',
+}
+THS_HOT_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    'Referer': 'https://www.10jqka.com.cn/',
+}
+
+# --- Blacklists for concept filtering ---
+# placeholder, will be filled below
+BOARD_BLACKLIST = set()
+CONCEPT_BLACKLIST_KEYWORDS = []
+
+
+def _init_blacklists():
+    """Initialize blacklists (called at module load)."""
+    global BOARD_BLACKLIST, CONCEPT_BLACKLIST_KEYWORDS
+    BOARD_BLACKLIST = {
+        # --- 交易通道 / 指数成分 ---
+        '融资融券', '深股通', '沪股通', '港股通', '富时罗素', '标准普尔', 'MSCI中国',
+        'HS300_', '上证180_', '上证50_', '科创50', '北证50',
+        '沪深300', '中证500', '中证1000', '中证2000', '创业板综', '深成500', '深证100R',
+        # --- THS specific index / misc (883xxx) ---
+        '同花顺全A(沪深)', '同花顺全A(沪深京)', '同花顺情绪指数',
+        '上证180', '上证50', '沪深300成份',
+        # --- 盘面/时效标签 ---
+        '最近多板', '东方财富热股', '昨日高振幅', '昨日涨停', '昨日连板',
+        '昨日触板', '今日热门', '近期热门', '近端次新', '百元股',
+        '昨日涨停_连板', '强势股', '超跌', '反包',
+        '昨日打板表现', '昨日打首板表现', '昨日非ST打板', '昨日非ST炸板',
+        '昨日炸板股', '近期新高', '近期强势', '百日新高', '创历史新高',
+        '龙虎榜指数', '沪股通成交前十', '深股通成交前十',
+        # --- 财务特征 / 事件驱动(静态) ---
+        '转债标的', '股权激励', '高送转', '送转填权', '定增破发',
+        '预盈预增', '预亏预减', '资产重组', '举牌', '股权转让',
+        '业绩爆雷', '扭亏为盈', '盈利预期好', '减持', '增持回购',
+        '股东增持', '高管增持', '回购', '分红', '派息',
+        '年报预增', '中报预增', '季报预增', '业绩预告',
+        '2025一季报预增', '2025年报预增', '2025中报预增',
+        # --- 持仓 / 机构标签 ---
+        '机构重仓', '基金重仓', '社保重仓', 'QFII重仓', '险资重仓',
+        '北向资金重仓', '券商重仓', '外资重仓', '社保新进',
+        # --- 盘型 / 估值 / 价格标签 ---
+        '大盘股', '中盘股', '小盘股', '微盘股', '次新股', '新股与次新股', 'ST股',
+        '低价股', '高价股', '百元股', '破净股', '破发股',
+        '高股息', '高市盈率', '低市盈率', '低估值', '高估值',
+        '白马股', '蓝筹股', '绩优股', '壳资源',
+        '高贝塔值', '高ROE股',
+        # --- THS thematic index tags ---
+        '消费', '先进制造', '科技(TMT)',
+        # --- 地域概念 ---
+        '北京', '上海', '广东', '深圳', '浙江', '江苏', '山东', '四川', '湖北',
+        '湖南', '福建', '安徽', '河南', '河北', '辽宁', '天津', '重庆',
+        '陕西', '云南', '广西', '江西', '吉林', '黑龙江', '贵州', '甘肃',
+        '内蒙古', '新疆', '海南', '宁夏', '青海', '西藏', '山西',
+    }
+    CONCEPT_BLACKLIST_KEYWORDS = [
+        '板块', '指数', '成份', '上证', '深证', '中证', '沪深',
+        'MSCI', '标普', '富时', '罗素',
+        '省', '自治区', '直辖',
+        '昨日', '今日', '近期', '重仓',
+        '同花顺', '龙虎榜', '打板',
+    ]
+
+
+_init_blacklists()
+
+
+# --- Stock concepts/industry ---
+
+def fetch_stock_concepts(code):
+    """Fetch industry & concept tags from THS for a single stock code.
+    Returns (industry, concept_str, concept_codes, concept_chg_map, industry_codes).
+    """
+    url = f'https://d.10jqka.com.cn/v2/stockblock/hs_{code}/last.js'
+    try:
+        r = session.get(url, timeout=TIMEOUT, headers=THS_HEADERS)
+        txt = r.text
+        start = txt.index('(') + 1
+        end = txt.rindex(')')
+        data = json.loads(txt[start:end])
+
+        industries = []
+        concepts = []
+        concept_codes = []
+        concept_chg_map = {}
+
+        for item in data.get('items', []):
+            bid = item.get('id', 0)
+            name = item.get('name', '')
+            chg_str = item.get('199112', '')
+            if not name:
+                continue
+
+            prefix = str(bid)[:3]
+            chg = float(chg_str) if chg_str else 0.0
+            concept_chg_map[str(bid)] = chg
+
+            if prefix in ('881', '884'):
+                if name not in BOARD_BLACKLIST and not any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
+                    industries.append((name, str(bid)))
+            elif prefix in ('885', '886'):
+                if name in BOARD_BLACKLIST:
+                    continue
+                if any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
+                    continue
+                concepts.append(name)
+                concept_codes.append(str(bid))
+
+        industries.sort(key=lambda x: (0 if x[1][:3] == '884' else 1))
+        industry = industries[0][0] if industries else ''
+        industry_codes = [ic[1] for ic in industries]
+        concept_str = '/'.join(concepts) if concepts else ''
+        return industry, concept_str, concept_codes, concept_chg_map, industry_codes
+    except Exception as e:
+        print(f"  [THS] Failed to fetch concepts for {code}: {e}")
+        return None, None, [], {}, []
+
+
+# --- Concept heat ---
+
+def fetch_concept_heat():
+    """Fetch concept board heat rankings from THS limit-up data API.
+    Returns (by_code, by_name, history_names).
+    """
+    base_url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
+    by_code = {}
+    by_name = {}
+    history_names = set()
+
+    # --- Fetch today's heat data ---
+    try:
+        r = session.get(base_url, timeout=15, headers=THS_DATA_HEADERS)
+        data = r.json()
+        boards = data.get('data', [])
+        if not boards:
+            print("  [WARN] THS concept heat: empty response")
+            return by_code, by_name, history_names
+
+        for b in boards:
+            code = str(b.get('code', ''))
+            name = b.get('name', '')
+            lu = b.get('limit_up_num', 0)
+            cn = b.get('continuous_plate_num', 0)
+            days = b.get('days', 0)
+            chg = b.get('change', 0)
+            high = b.get('high', '')
+            heat_score = lu * 3 + cn * 5 + min(days, 10)
+            info = {
+                'name': name, 'limit_up_num': lu, 'continuous_num': cn,
+                'days': days, 'change': chg, 'high': high, 'heat_score': heat_score,
+            }
+            if code:
+                by_code[code] = info
+            if name:
+                by_name[name] = info
+                history_names.add(name)
+
+        print(f"  THS concept heat: {len(boards)} boards "
+              f"(top: {boards[0]['name']} LU={boards[0]['limit_up_num']} "
+              f"CN={boards[0]['continuous_plate_num']} days={boards[0]['days']})")
+    except Exception as e:
+        print(f"  [WARN] THS concept heat fetch failed: {e}")
+
+    # --- Fetch last 10 trading days to build history union ---
+    from datetime import date, timedelta
+    today = date.today()
+    fetched_days = 0
+    day_cursor = today - timedelta(days=1)
+    max_lookback = 20
+
+    for _ in range(max_lookback):
+        if fetched_days >= 10:
+            break
+        if day_cursor.weekday() >= 5:
+            day_cursor -= timedelta(days=1)
+            continue
+        date_str = day_cursor.strftime('%Y%m%d')
+        try:
+            r = session.get(f'{base_url}&date={date_str}', timeout=10, headers=THS_DATA_HEADERS)
+            data = r.json()
+            boards = data.get('data', [])
+            if boards:
+                for b in boards:
+                    name = b.get('name', '')
+                    if name:
+                        history_names.add(name)
+                fetched_days += 1
+        except Exception:
+            pass
+        day_cursor -= timedelta(days=1)
+
+    print(f"  THS heat history: {len(history_names)} unique concepts from {fetched_days}+1 days")
+    return by_code, by_name, history_names
+
+
+# --- Per-stock hot rank ---
+
+# Day-level cache for THS yesterday ranks
+_ths_yesterday_cache = {'date': '', 'data': {}}
+
+
+def fetch_stock_rank(code, today_str, yesterday_str, yesterday_rank_cached=None):
+    """Fetch THS hot rank for a single stock (today + yesterday for rank change).
+    Returns dict with ths_rank, ths_rank_change, ths_hot_value, ths_news.
+    """
+    result = {'ths_rank': 0, 'ths_rank_change': 0, 'ths_hot_value': '0',
+              'ths_analysis': '', 'ths_news': []}
+
+    try:
+        url = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
+               f'?con=index&act=getIndexData&stockCode={code}&date={today_str}')
+        r = session.get(url, headers=THS_HOT_HEADERS, timeout=TIMEOUT)
+        data = r.json().get('data', {})
+        info = data.get('stockInfo', {})
+        today_rank = int(info.get('hotRank', 0))
+        result['ths_rank'] = today_rank
+        result['ths_hot_value'] = info.get('volume', '0')
+
+        # Extract news titles
+        news_section = data.get('news', {})
+        news_items = []
+        for n in news_section.get('news', []):
+            title = n.get('title', '').strip()
+            source = n.get('source', '').strip()
+            if title:
+                news_items.append(f'[{source}] {title}' if source else title)
+        for e in news_section.get('event', []):
+            title = e.get('title', '').strip()
+            cate = e.get('cateName', '').strip()
+            if title:
+                news_items.append(f'[{cate}] {title}' if cate else title)
+        result['ths_news'] = news_items
+    except Exception:
+        return result
+
+    # Rank change
+    if today_rank > 0 and yesterday_str:
+        if yesterday_rank_cached is not None and yesterday_rank_cached > 0:
+            result['ths_rank_change'] = yesterday_rank_cached - today_rank
+        else:
+            try:
+                url2 = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
+                        f'?con=index&act=getIndexData&stockCode={code}&date={yesterday_str}')
+                r2 = session.get(url2, headers=THS_HOT_HEADERS, timeout=TIMEOUT)
+                info2 = (r2.json().get('data') or {}).get('stockInfo', {})
+                yesterday_rank = int(info2.get('hotRank', 0))
+                if yesterday_rank > 0:
+                    result['ths_rank_change'] = yesterday_rank - today_rank
+                    result['_yesterday_rank'] = yesterday_rank
+            except Exception:
+                pass
+
+    return result
+
+
+def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
+    """Fetch THS hot rank for a list of stock codes in parallel.
+    `fetch_daily_kline_fn` is used to determine trading dates.
+    Returns dict {code: {ths_rank, ths_rank_change, ths_hot_value}}.
+    """
+    from datetime import date, timedelta
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    # Determine today and yesterday date strings (YYYYMMDD)
+    ref_klines = fetch_daily_kline_fn('sh', '000001', days=5)
+    if ref_klines and len(ref_klines) >= 2:
+        today_str = ref_klines[-1][0].replace('-', '')
+        yesterday_str = ref_klines[-2][0].replace('-', '')
+    else:
+        today_str = date.today().strftime('%Y%m%d')
+        yesterday_str = (date.today() - timedelta(days=1)).strftime('%Y%m%d')
+
+    # Invalidate yesterday cache if date changed
+    if _ths_yesterday_cache['date'] != today_str:
+        _ths_yesterday_cache['date'] = today_str
+        _ths_yesterday_cache['data'] = {}
+
+    yd_cache = _ths_yesterday_cache['data']
+    cached_count = sum(1 for c in codes if c in yd_cache)
+    print(f"  THS per-stock query: {len(codes)} stocks, date={today_str}, prev={yesterday_str} "
+          f"({cached_count} yesterday-ranks cached)")
+
+    result = {}
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        futures = {
+            executor.submit(
+                fetch_stock_rank, code, today_str, yesterday_str,
+                yesterday_rank_cached=yd_cache.get(code)
+            ): code
+            for code in codes
+        }
+        for f in as_completed(futures):
+            code = futures[f]
+            try:
+                res = f.result()
+                result[code] = res
+                if '_yesterday_rank' in res and code not in yd_cache:
+                    yd_cache[code] = res['_yesterday_rank']
+            except Exception:
+                pass
+
+    return result
+
+
+# --- Industry ranking ---
+
+THS_INDUSTRY_CODES = [
+    '881101','881102','881103','881105','881107','881108','881109','881112',
+    '881114','881115','881116','881117','881118','881121','881122','881123',
+    '881124','881125','881126','881128','881129','881130','881131','881132',
+    '881133','881134','881135','881136','881137','881138','881139','881140',
+    '881141','881142','881143','881144','881145','881146','881148','881149',
+    '881151','881152','881153','881155','881156','881157','881158','881159',
+    '881160','881162','881164','881165','881166','881167','881168','881169',
+    '881170','881171','881172','881173','881174','881175','881177','881178',
+    '881179','881180','881181','881182','881263','881264','881265','881266',
+    '881267','881268','881269','881270','881271','881272','881273','881274',
+    '881275','881276','881277','881278','881279','881280','881281','881282',
+    '881283','881284',
+]
+
+
+def fetch_industry_ranking():
+    """Fetch all THS industry boards (881xxx) sorted by change_pct.
+    Returns list of (code, name, change_pct) sorted descending.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _fetch_one(code):
+        try:
+            url = f'https://d.10jqka.com.cn/v4/time/bk_{code}/last.js'
+            r = session.get(url, headers=THS_HEADERS, timeout=10)
+            m = re.search(r'\((\{.*)\)', r.text)
+            if m:
+                data = json.loads(m.group(1))
+                info = data.get(f'bk_{code}', {})
+                name = info.get('name', '')
+                pre = float(info.get('pre', 0))
+                data_str = info.get('data', '')
+                if data_str and pre:
+                    last_entry = data_str.split(';')[-1]
+                    last_price = float(last_entry.split(',')[1])
+                    chg_pct = (last_price - pre) / pre * 100
+                    return (code, name, round(chg_pct, 2))
+        except Exception:
+            pass
+        return None
+
+    with ThreadPoolExecutor(max_workers=15) as pool:
+        results = list(pool.map(_fetch_one, THS_INDUSTRY_CODES))
+    results = [r for r in results if r]
+    results.sort(key=lambda x: x[2], reverse=True)
+    print(f"  [THS] 行业板块排名: 获取{len(results)}/{len(THS_INDUSTRY_CODES)}个行业")
+    if results:
+        print(f"  [THS] Top3: {results[0][1]}({results[0][2]:+.2f}%), "
+              f"{results[1][1]}({results[1][2]:+.2f}%), "
+              f"{results[2][1]}({results[2][2]:+.2f}%)")
+    return results
+
+
+# --- Limit-up/down/broken pools (for sentiment) ---
+
+def fetch_limit_up_pool():
+    """Fetch THS limit-up pool. Returns (count, consecutive_count) or raises on failure."""
+    url = 'https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool/?page=1&limit=500&filter=HS'
+    r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
+    data = r.json()
+    items = (data.get('data') or {}).get('info', [])
+    if not items:
+        raise ValueError("THS limit-up pool returned empty")
+    consecutive = [s for s in items if s.get('high_days', '首板') != '首板']
+    print(f"  [THS] 涨停池: {len(items)}只, 连板: {len(consecutive)}只")
+    return len(items), len(consecutive)
+
+
+def fetch_limit_down_pool():
+    """Fetch THS limit-down pool. Returns count or raises on failure."""
+    url = 'https://data.10jqka.com.cn/dataapi/limit_up/lower_limit_pool/?page=1&limit=500&filter=HS'
+    r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
+    data = r.json()
+    items = (data.get('data') or {}).get('info', [])
+    if items is None:
+        raise ValueError("THS limit-down pool returned None")
+    print(f"  [THS] 跌停池: {len(items)}只")
+    return len(items)
+
+
+def fetch_broken_pool():
+    """Fetch THS broken limit-up pool. Returns count or raises on failure."""
+    url = 'https://data.10jqka.com.cn/dataapi/limit_up/open_limit_pool/?page=1&limit=500&filter=HS'
+    r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
+    data = r.json()
+    items = (data.get('data') or {}).get('info', [])
+    if items is None:
+        raise ValueError("THS broken pool returned None")
+    print(f"  [THS] 炸板池: {len(items)}只")
+    return len(items)
+
+
+def fetch_top_heat_theme():
+    """Fetch top heat theme from THS block_top.
+    Returns dict with name, heat_score, detail or empty dict on failure.
+    """
+    try:
+        url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
+        r = session.get(url, timeout=10, headers=THS_DATA_HEADERS)
+        heat_boards = r.json().get('data', [])
+        if heat_boards:
+            top = heat_boards[0]
+            lu = top.get('limit_up_num', 0)
+            cn = top.get('continuous_plate_num', 0)
+            days = top.get('days', 0)
+            heat_score = lu * 3 + cn * 5 + min(days, 10)
+            return {
+                'name': top.get('name', ''),
+                'heat_score': heat_score,
+                'detail': f"涨停{lu} 连板{cn} 持续{days}天",
+            }
+    except Exception as e:
+        print(f"  [WARN] Failed to fetch top heat theme: {e}")
+    return {}
+
+
+def fetch_market_hot_concept():
+    """Fetch market hottest concept from THS block_top.
+    Returns (name, change_pct) or (None, None) on failure.
+    """
+    try:
+        url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
+        r = session.get(url, timeout=10, headers=THS_DATA_HEADERS)
+        heat_boards = r.json().get('data', [])
+        if heat_boards:
+            concept_boards = [b for b in heat_boards
+                              if str(b.get('code', ''))[:3] in ('885', '886')]
+            if concept_boards:
+                top_by_chg = max(concept_boards, key=lambda b: b.get('change', -999))
+            else:
+                top_by_chg = max(heat_boards, key=lambda b: b.get('change', -999))
+            name = top_by_chg.get('name', '')
+            chg = round(top_by_chg.get('change', 0), 2)
+            print(f"  [THS] 市场最热题材: {name} ({chg:+.2f}%)")
+            return name, chg
+    except Exception as e:
+        print(f"  [WARN] Failed to fetch market hottest concept: {e}")
+    return None, None

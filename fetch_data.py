@@ -858,6 +858,7 @@ def fetch_stock_concepts(code):
         data = json.loads(txt[start:end])
 
         industries = []
+        industry_codes = []
         concepts = []
         concept_codes = []
         concept_chg_map = {}  # {board_id_str: change_pct}
@@ -877,6 +878,7 @@ def fetch_stock_concepts(code):
                 # Industry / sub-industry
                 if name not in BOARD_BLACKLIST and not any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
                     industries.append(name)
+                    industry_codes.append(str(bid))
             elif prefix in ('885', '886'):
                 # Concept board
                 if name in BOARD_BLACKLIST:
@@ -890,10 +892,10 @@ def fetch_stock_concepts(code):
         # Take first industry (884 sub-industry is more specific, 881 is broader)
         industry = industries[0] if industries else ''
         concept_str = '/'.join(concepts) if concepts else ''
-        return industry, concept_str, concept_codes, concept_chg_map
+        return industry, concept_str, concept_codes, concept_chg_map, industry_codes
     except Exception as e:
         print(f"  [THS] Failed to fetch concepts for {code}: {e}")
-        return None, None, [], {}
+        return None, None, [], {}, []
 
 
 def fetch_all_concepts(new_highs):
@@ -901,23 +903,23 @@ def fetch_all_concepts(new_highs):
     print(f"Fetching industry/concept from THS for {len(new_highs)} stocks...")
 
     def fetch_one(stock):
-        industry, concept, concept_codes, concept_chg_map = fetch_stock_concepts(stock['code'])
-        return stock['code'], industry, concept, concept_codes, concept_chg_map
+        industry, concept, concept_codes, concept_chg_map, industry_codes = fetch_stock_concepts(stock['code'])
+        return stock['code'], industry, concept, concept_codes, concept_chg_map, industry_codes
 
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [executor.submit(fetch_one, s) for s in new_highs]
         results = {}
         for f in as_completed(futures):
             try:
-                code, industry, concept, concept_codes, concept_chg_map = f.result()
-                results[code] = (industry, concept, concept_codes, concept_chg_map)
+                code, industry, concept, concept_codes, concept_chg_map, industry_codes = f.result()
+                results[code] = (industry, concept, concept_codes, concept_chg_map, industry_codes)
             except:
                 pass
 
     updated = 0
     for s in new_highs:
         if s['code'] in results:
-            ind, con, codes, chg_map = results[s['code']]
+            ind, con, codes, chg_map, ind_codes = results[s['code']]
             if ind is not None:
                 s['industry'] = ind
                 updated += 1
@@ -927,6 +929,8 @@ def fetch_all_concepts(new_highs):
                 s['_concept_codes'] = codes
             if chg_map:
                 s['_concept_chg_map'] = chg_map
+            if ind_codes:
+                s['_industry_codes'] = ind_codes
 
     print(f"  Updated industry/concept for {updated}/{len(new_highs)} stocks")
     return new_highs
@@ -1344,25 +1348,35 @@ def assign_driving_concept(new_highs):
     max_heat = max((v['heat_score'] for v in heat_by_code.values()), default=1.0) or 1.0
 
     # --- Build board rankings from THS data across all stocks ---
-    # Collect all concept boards (885/886) with their change_pct from _concept_chg_map
+    # Collect concept boards (885/886) AND industry boards (881/884) with change_pct
     ths_board_pool = {}  # {board_id_str: {'name': str, 'chg': float}}
-    # We need a reverse mapping: board_id -> name. Build from concept/concept_codes pairs.
+    ths_industry_pool = {}  # {board_id_str: {'name': str, 'chg': float}}
     board_id_to_name = {}
     for s in new_highs:
         tags = [t.strip() for t in (s.get('concept', '') or '').split('/') if t.strip()]
         codes = s.get('_concept_codes', [])
         chg_map = s.get('_concept_chg_map', {})
+        ind_codes = s.get('_industry_codes', [])
+        industry_name = s.get('industry', '')
+        # Map concept tag -> code
         for i, tag in enumerate(tags):
             if i < len(codes):
-                bid = codes[i]
-                board_id_to_name[bid] = tag
-        # Also pick up any 885/886 boards from chg_map not yet named
+                board_id_to_name[codes[i]] = tag
+        # Map industry codes -> industry name
+        for ic in ind_codes:
+            if ic not in board_id_to_name:
+                board_id_to_name[ic] = industry_name
+        # Collect concept boards
         for bid_str, chg in chg_map.items():
             prefix = bid_str[:3]
             if prefix in ('885', '886') and bid_str not in ths_board_pool:
                 name = board_id_to_name.get(bid_str, '')
                 if name:
                     ths_board_pool[bid_str] = {'name': name, 'chg': chg}
+            elif prefix in ('881', '884') and bid_str not in ths_industry_pool:
+                name = board_id_to_name.get(bid_str, '')
+                if name:
+                    ths_industry_pool[bid_str] = {'name': name, 'chg': chg}
 
     # Sort by change_pct descending to derive rank
     sorted_boards = sorted(ths_board_pool.items(), key=lambda x: x[1]['chg'], reverse=True)
@@ -1504,8 +1518,53 @@ def assign_driving_concept(new_highs):
           f"peer concepts: {len(concept_peer_count)}, "
           f"board_chg matched: {board_matched}, unmatched: {board_unmatched})")
 
+    # --- Compute 4 "hottest" summary values ---
+    # Market hottest industry: highest change_pct among industry boards
+    market_hot_industry = ''
+    market_hot_industry_chg = -999
+    for bid, info in ths_industry_pool.items():
+        if info['chg'] > market_hot_industry_chg:
+            market_hot_industry_chg = info['chg']
+            market_hot_industry = info['name']
+
+    # Market hottest concept: highest change_pct among concept boards
+    market_hot_concept = ''
+    market_hot_concept_chg = -999
+    for bid, info in ths_board_pool.items():
+        if info['chg'] > market_hot_concept_chg:
+            market_hot_concept_chg = info['chg']
+            market_hot_concept = info['name']
+
+    # ATH hottest industry: most new-high stocks
+    industry_count = {}
+    for s in new_highs:
+        ind = (s.get('industry', '') or '').strip()
+        if ind:
+            industry_count[ind] = industry_count.get(ind, 0) + 1
+    ath_hot_industry = max(industry_count, key=industry_count.get) if industry_count else ''
+    ath_hot_industry_cnt = industry_count.get(ath_hot_industry, 0)
+
+    # ATH hottest concept: most new-high stocks
+    ath_hot_concept = max(concept_peer_count, key=concept_peer_count.get) if concept_peer_count else ''
+    ath_hot_concept_cnt = concept_peer_count.get(ath_hot_concept, 0)
+
+    hottest = {
+        'market_hot_industry': market_hot_industry,
+        'market_hot_industry_chg': round(market_hot_industry_chg, 2) if market_hot_industry else 0,
+        'market_hot_concept': market_hot_concept,
+        'market_hot_concept_chg': round(market_hot_concept_chg, 2) if market_hot_concept else 0,
+        'ath_hot_industry': ath_hot_industry,
+        'ath_hot_industry_cnt': ath_hot_industry_cnt,
+        'ath_hot_concept': ath_hot_concept,
+        'ath_hot_concept_cnt': ath_hot_concept_cnt,
+    }
+    print(f"  Hottest: market industry={market_hot_industry}({market_hot_industry_chg:+.2f}%), "
+          f"market concept={market_hot_concept}({market_hot_concept_chg:+.2f}%), "
+          f"ATH industry={ath_hot_industry}({ath_hot_industry_cnt}), "
+          f"ATH concept={ath_hot_concept}({ath_hot_concept_cnt})")
+
     # Return board_ranks for frontend treemap (keyed by name, with id and change_pct)
-    return new_highs, board_ranks_by_name
+    return new_highs, board_ranks_by_name, hottest
 
 
 # --- Step 11: Fetch popularity rankings from Eastmoney & THS ---
@@ -2177,7 +2236,10 @@ def main():
             s['recent_announcements'] = announcements_map[code].get('recent_announcements', [])
 
     # Assign driving concept (depends on concepts being available)
-    new_highs, board_ranks = assign_driving_concept(new_highs)
+    new_highs, board_ranks, hottest = assign_driving_concept(new_highs)
+
+    # Add hottest info to sentiment
+    sentiment.update(hottest)
 
     # Save board rankings for frontend treemap (from THS data)
     # Keyed by BOTH board name AND THS board ID for flexible frontend lookup

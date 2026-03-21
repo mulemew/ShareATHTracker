@@ -110,7 +110,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
     <!-- Remaining filled by JS -->
   </div>
   <!-- Secondary stats row -->
-  <div class="grid grid-cols-2 md:grid-cols-5 gap-3" id="secondaryStats">
+  <div class="grid grid-cols-2 md:grid-cols-4 gap-3" id="secondaryStats">
     <!-- Filled by JS -->
   </div>
 </section>
@@ -252,11 +252,10 @@ function renderKPI(){
   const totalMcap=(DATA.reduce((a,d)=>a+d.market_cap,0)).toFixed(0);
 
   const sec=[
-    {label:'最多连续新高',value:maxConsec+'天',color:C.cyan},
-    {label:'最热题材',value:SENTIMENT.top_heat_theme||'-',color:C.red,tip:SENTIMENT.top_heat_detail||''},
-    {label:'最热行业',value:topIndustry?topIndustry[0]:'',color:C.purple},
-    {label:'平均换手率',value:avgTurnover+'%',color:C.pink},
-    {label:'总市值',value:totalMcap+'亿',color:C.gold},
+    {label:'市场最热行业',value:SENTIMENT.market_hot_industry||'-',color:C.purple,tip:SENTIMENT.market_hot_industry_chg?'板块涨跌: '+(SENTIMENT.market_hot_industry_chg>=0?'+':'')+SENTIMENT.market_hot_industry_chg+'%':''},
+    {label:'新高最热行业',value:SENTIMENT.ath_hot_industry||'-',color:C.cyan,tip:SENTIMENT.ath_hot_industry_cnt?SENTIMENT.ath_hot_industry_cnt+'只新高股':''},
+    {label:'市场最热题材',value:SENTIMENT.market_hot_concept||'-',color:C.red,tip:SENTIMENT.market_hot_concept_chg?'板块涨跌: '+(SENTIMENT.market_hot_concept_chg>=0?'+':'')+SENTIMENT.market_hot_concept_chg+'%':''},
+    {label:'新高最热题材',value:SENTIMENT.ath_hot_concept||'-',color:C.mag,tip:SENTIMENT.ath_hot_concept_cnt?SENTIMENT.ath_hot_concept_cnt+'只新高股':''},
   ];
   document.getElementById('secondaryStats').innerHTML=sec.map(s=>`
     <div class="card p-3 text-center"${s.tip?' title="'+s.tip+'"':''}>

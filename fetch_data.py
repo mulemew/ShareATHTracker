@@ -9,37 +9,8 @@ Step 3: 对创新高的股票获取日K线，计算各项指标
 
 import json
 import os
-import time
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
-
-# --- Datasource imports ---
-from datasources import MAX_WORKERS, TIMEOUT
-from datasources.tencent import (
-    fetch_monthly_kline, fetch_daily_kline, clear_hfq_cache,
-    gain_from_low_hfq, ipo_price_hfq,
-)
-from datasources.easyquotation_ds import get_all_codes, get_realtime_data
-from datasources.ths import (
-    fetch_stock_concepts, fetch_concept_heat,
-    fetch_popularity_for_stocks as _fetch_ths_popularity_for_stocks,
-    fetch_industry_ranking as fetch_ths_industry_ranking,
-    fetch_limit_up_pool as ths_fetch_limit_up_pool,
-    fetch_limit_down_pool as ths_fetch_limit_down_pool,
-    fetch_broken_pool as ths_fetch_broken_pool,
-    fetch_top_heat_theme as ths_fetch_top_heat_theme,
-    fetch_market_hot_concept as ths_fetch_market_hot_concept,
-)
-from datasources.eastmoney import (
-    fetch_free_float_turnover_for_stock,
-    fetch_announcements_for_stock, get_news_cache,
-    fetch_concept_board_rankings,
-    fetch_stock_rank as _fetch_em_stock_rank,
-    fetch_advance_decline,
-    fetch_limit_up_pool_fallback as em_fetch_limit_up_pool,
-    fetch_limit_down_pool_fallback as em_fetch_limit_down_pool,
-    fetch_broken_pool_fallback as em_fetch_broken_pool,
-)
+from datasources import aggregator
 
 # --- Config ---
 _DIR = os.path.dirname(os.path.abspath(__file__))
@@ -74,27 +45,8 @@ def fetch_all_historical_highs(stock_list):
         return results
 
     print(f"Fetching monthly klines for {len(to_fetch)} stocks...")
-    done = 0
-    total = len(to_fetch)
-
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        futures = {}
-        for prefix, code, board in to_fetch:
-            f = executor.submit(fetch_monthly_kline, prefix, code)
-            futures[f] = (code, board)
-
-        for future in as_completed(futures):
-            code, board = futures[future]
-            done += 1
-            if done % 200 == 0:
-                print(f"  Progress: {done}/{total}")
-            try:
-                res = future.result()
-                if res:
-                    res['board'] = board
-                    results[code] = res
-            except Exception:
-                pass
+    fresh = aggregator.fetch_monthly_klines_batch(to_fetch)
+    results.update(fresh)
 
     with open(CACHE_FILE, 'w') as f:
         json.dump(results, f, ensure_ascii=False)
@@ -136,48 +88,9 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
         with open(CACHE_FILE, 'r') as f:
             cached = json.load(f)
 
-    from datetime import date
-    today_str = date.today().strftime('%Y-%m-%d')
-
-    if not offline_mode:
-        ref_klines = fetch_daily_kline('sh', '000001', days=5)
-        if ref_klines and ref_klines[-1][0] < today_str:
-            offline_mode = True
-            print(f"  Auto-detected offline: last kline date={ref_klines[-1][0]}, today={today_str}")
-        elif not ref_klines:
-            print("  Warning: could not fetch reference kline for auto-detection")
-
-    def verify_stock(item):
-        code, rt, hist = item
-        prefix = prefix_map.get(code, hist.get('prefix', 'sz'))
-        fresh = fetch_monthly_kline(prefix, code)
-        daily_ath = 0
-        daily_ath_date = ''
-        daily_klines = fetch_daily_kline(prefix, code, days=30)
-        if daily_klines:
-            if offline_mode:
-                bars_to_scan = daily_klines[:-1]
-            else:
-                bars_to_scan = [k for k in daily_klines if k[0] < today_str]
-            for k in bars_to_scan:
-                try:
-                    h = float(k[3])
-                    if h > daily_ath:
-                        daily_ath = h
-                        daily_ath_date = k[0]
-                except (ValueError, IndexError):
-                    continue
-        return code, rt, hist, fresh, daily_ath, daily_ath_date
-
-    verified_results = {}
-    with ThreadPoolExecutor(max_workers=20) as executor:
-        futures = [executor.submit(verify_stock, c) for c in candidates]
-        for f in as_completed(futures):
-            try:
-                code, rt, hist, fresh, daily_ath, daily_ath_date = f.result()
-                verified_results[code] = (rt, hist, fresh, daily_ath, daily_ath_date)
-            except:
-                pass
+    verified_results, offline_mode = aggregator.verify_candidates_batch(
+        candidates, prefix_map, offline_mode,
+    )
 
     new_highs = []
     cache_updated = False
@@ -251,37 +164,22 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
     return new_highs
 def prefetch_daily_klines(new_highs, days=250):
     """Pre-fetch daily klines for all new-high stocks in parallel."""
-    print(f"Pre-fetching daily klines ({days} days) for {len(new_highs)} stocks...")
-
-    def fetch_one(stock):
-        klines = fetch_daily_kline(stock['prefix'], stock['code'], days=days)
-        return stock['code'], klines
-
-    cache = {}
-    with ThreadPoolExecutor(max_workers=20) as executor:
-        futures = [executor.submit(fetch_one, s) for s in new_highs]
-        for f in as_completed(futures):
-            try:
-                code, klines = f.result()
-                if klines:
-                    cache[code] = klines
-            except:
-                pass
-
-    print(f"  Pre-fetched daily klines for {len(cache)}/{len(new_highs)} stocks")
-    return cache
+    return aggregator.prefetch_daily_klines(new_highs, days)
 def calculate_metrics(new_highs, daily_klines_cache=None):
-    """For each new-high stock, fetch daily kline and calculate detailed metrics"""
+    """For each new-high stock, calculate detailed metrics from pre-fetched klines."""
     print(f"Calculating metrics for {len(new_highs)} new-high stocks...")
     if daily_klines_cache is None:
         daily_klines_cache = {}
 
-    def process_stock(stock):
+    results = []
+    for stock in new_highs:
+      try:
         klines = daily_klines_cache.get(stock['code'])
         if not klines:
-            klines = fetch_daily_kline(stock['prefix'], stock['code'], days=120)
+            klines = aggregator.fetch_daily_kline(stock['prefix'], stock['code'], days=120)
         if not klines or len(klines) < 5:
-            return stock
+            results.append(stock)
+            continue
 
         closes, highs, dates, volumes = [], [], [], []
         for k in klines:
@@ -294,7 +192,8 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
                 continue
 
         if len(closes) < 5:
-            return stock
+            results.append(stock)
+            continue
 
         current_close = closes[-1]
         today_high = stock['today_high']
@@ -337,7 +236,7 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
         if atl > 0 and atl < 999999:
             stock['gain_from_low'] = round((current_close - atl) / atl * 100, 2)
         elif atl < 0:
-            gfl = gain_from_low_hfq(stock.get('prefix', ''), stock.get('code', ''))
+            gfl = aggregator.gain_from_low_hfq(stock.get('prefix', ''), stock.get('code', ''))
             stock['gain_from_low'] = gfl if gfl is not None else 0
         else:
             stock['gain_from_low'] = 0
@@ -345,9 +244,9 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
         # 7. Gain since 924
         if 'gain_since_924' not in stock or 'price_at_924' not in stock:
             bull_start_close = None
-            for i, d in enumerate(dates):
+            for idx, d in enumerate(dates):
                 if d >= '2024-09-24':
-                    bull_start_close = closes[i]
+                    bull_start_close = closes[idx]
                     break
             if bull_start_close is None and len(closes) > 0:
                 bull_start_close = closes[0]
@@ -361,7 +260,7 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
         # 9. IPO price
         fo = stock.get('first_open', 0)
         if fo < 0:
-            hfq_price = ipo_price_hfq(stock.get('prefix', ''), stock.get('code', ''))
+            hfq_price = aggregator.ipo_price_hfq(stock.get('prefix', ''), stock.get('code', ''))
             stock['ipo_price'] = hfq_price if hfq_price and hfq_price > 0 else 0
         else:
             stock['ipo_price'] = fo
@@ -394,16 +293,9 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
             score += 10
         stock['strength_score'] = round(min(score, 100), 1)
 
-        return stock
-
-    with ThreadPoolExecutor(max_workers=20) as executor:
-        futures = [executor.submit(process_stock, s) for s in new_highs]
-        results = []
-        for f in as_completed(futures):
-            try:
-                results.append(f.result())
-            except:
-                pass
+        results.append(stock)
+      except Exception:
+        pass
 
     return results
 def add_extra_metrics(new_highs, daily_klines_cache=None):
@@ -413,18 +305,21 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
     if daily_klines_cache is None:
         daily_klines_cache = {}
 
-    def process(stock):
+    results = []
+    for stock in new_highs:
+      try:
         code = stock['code']
         prefix = stock['prefix']
 
         klines = daily_klines_cache.get(code)
         if not klines:
-            klines = fetch_daily_kline(prefix, code, days=250)
+            klines = aggregator.fetch_daily_kline(prefix, code, days=250)
         if not klines or len(klines) < 5:
             stock.update({'days_since_prev_ath': -1, 'true_consecutive_ath_days': 0,
                           'longest_daily_higher_high': stock.get('consecutive_new_high_days', 0),
                           'broke_ma5_after_ath': False, 'broke_ma10_after_ath': False, 'broke_ma20_after_ath': False})
-            return stock
+            results.append(stock)
+            continue
 
         dates, closes, highs = [], [], []
         for k in klines:
@@ -432,12 +327,13 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
                 dates.append(k[0])
                 closes.append(float(k[2]))
                 highs.append(float(k[3]))
-            except:
+            except Exception:
                 continue
 
         n = len(highs)
         if n < 5:
-            return stock
+            results.append(stock)
+            continue
 
         prev_ath_from_monthly = stock.get('_monthly_ath_excl', 0)
 
@@ -468,7 +364,7 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
                 prev_dt = datetime.strptime(prev_date_str, '%Y-%m-%d')
                 stock['days_since_prev_ath'] = (today_dt - prev_dt).days
                 stock['prev_ath_date'] = prev_date_str
-            except:
+            except Exception:
                 stock['days_since_prev_ath'] = -1
         else:
             prev_ath_month = stock.get('_monthly_ath_excl_date', '')
@@ -478,7 +374,7 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
                     prev_dt = datetime.strptime(prev_ath_month, '%Y-%m-%d')
                     stock['days_since_prev_ath'] = (today_dt - prev_dt).days
                     stock['prev_ath_date'] = prev_ath_month
-                except:
+                except Exception:
                     stock['days_since_prev_ath'] = -1
             else:
                 stock['days_since_prev_ath'] = -1
@@ -520,34 +416,14 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
         stock['broke_ma10_after_ath'] = broke_ma10
         stock['broke_ma20_after_ath'] = broke_ma20
 
-        return stock
+        results.append(stock)
+      except Exception:
+        pass
 
-    with ThreadPoolExecutor(max_workers=14) as executor:
-        futures = [executor.submit(process, s) for s in new_highs]
-        results = []
-        for f in as_completed(futures):
-            try:
-                results.append(f.result())
-            except:
-                pass
     return results
 def fetch_all_concepts(new_highs):
     """Fetch industry & concept for all new-high stocks from THS."""
-    print(f"Fetching industry/concept from THS for {len(new_highs)} stocks...")
-
-    def fetch_one(stock):
-        industry, concept, concept_codes, concept_chg_map, industry_codes = fetch_stock_concepts(stock['code'])
-        return stock['code'], industry, concept, concept_codes, concept_chg_map, industry_codes
-
-    with ThreadPoolExecutor(max_workers=10) as executor:
-        futures = [executor.submit(fetch_one, s) for s in new_highs]
-        results = {}
-        for f in as_completed(futures):
-            try:
-                code, industry, concept, concept_codes, concept_chg_map, industry_codes = f.result()
-                results[code] = (industry, concept, concept_codes, concept_chg_map, industry_codes)
-            except:
-                pass
+    results = aggregator.fetch_all_concepts_batch(new_highs)
 
     updated = 0
     for s in new_highs:
@@ -565,79 +441,30 @@ def fetch_all_concepts(new_highs):
             if ind_codes:
                 s['_industry_codes'] = ind_codes
 
-    print(f"  Updated industry/concept for {updated}/{len(new_highs)} stocks")
     return new_highs
 def fetch_free_float_turnover(new_highs):
-    """Fetch actual turnover rate based on free-float shares from Eastmoney."""
-    print(f"Fetching actual turnover (free-float) for {len(new_highs)} stocks...")
+    """Fetch actual turnover rate based on free-float shares."""
+    results = aggregator.fetch_free_float_turnover_batch(new_highs)
 
-    with ThreadPoolExecutor(max_workers=10) as executor:
-        futures = [executor.submit(fetch_free_float_turnover_for_stock, s) for s in new_highs]
-        results = {}
-        for f in as_completed(futures):
-            try:
-                code, turnover = f.result()
-                if turnover is not None:
-                    results[code] = turnover
-            except:
-                pass
-
-    updated = 0
     for s in new_highs:
         if s['code'] in results:
             s['turnover'] = results[s['code']]
-            updated += 1
 
-    print(f"  Updated actual turnover for {updated}/{len(new_highs)} stocks")
     return new_highs
 def fetch_stock_announcements(new_highs, days=14):
-    """Fetch recent announcements AND news for each new-high stock from Eastmoney."""
-    from datetime import date, timedelta
-    today = date.today().strftime('%Y-%m-%d')
-    end_date = today
-    start_date = (date.today() - timedelta(days=days)).strftime('%Y-%m-%d')
+    """Fetch recent announcements AND news for each new-high stock."""
+    results = aggregator.fetch_announcements_batch(new_highs, days)
 
-    news_cache = get_news_cache()
-    if news_cache['date'] != today:
-        news_cache['date'] = today
-        news_cache['data'] = {}
-
-    cached = news_cache['data']
-    to_fetch = [s for s in new_highs if s['code'] not in cached]
-
-    if not to_fetch:
-        print(f"News/announcements: all {len(new_highs)} stocks cached for today, skipping fetch")
-        for s in new_highs:
-            s['recent_announcements'] = cached.get(s['code'], [])
-        return new_highs
-
-    print(f"Fetching announcements + news ({start_date} ~ {end_date}) for {len(to_fetch)} stocks "
-          f"({len(new_highs) - len(to_fetch)} cached)...")
-
-    with ThreadPoolExecutor(max_workers=10) as executor:
-        futures = [executor.submit(fetch_announcements_for_stock, s, start_date, end_date) for s in to_fetch]
-        for f in as_completed(futures):
-            try:
-                code, items = f.result()
-                cached[code] = items
-            except:
-                pass
-
-    updated = 0
     for s in new_highs:
-        items = cached.get(s['code'], [])
-        s['recent_announcements'] = items
-        if items:
-            updated += 1
+        s['recent_announcements'] = results.get(s['code'], [])
 
-    print(f"  Found news/announcements for {updated}/{len(new_highs)} stocks")
     return new_highs
 def assign_driving_concept(new_highs):
     """For each stock, determine the most relevant 'driving concept' today."""
     print("Determining driving concept for each stock...")
 
     # --- Fetch THS concept heat rankings ---
-    heat_by_code, heat_by_name, heat_history_names = fetch_concept_heat()
+    heat_by_code, heat_by_name, heat_history_names = aggregator.fetch_concept_heat()
     max_heat = max((v['heat_score'] for v in heat_by_code.values()), default=1.0) or 1.0
 
     # --- Build board rankings from THS data across all stocks ---
@@ -802,54 +629,26 @@ def assign_driving_concept(new_highs):
 
     return new_highs, board_ranks_by_name, hottest
 def fetch_popularity(new_highs):
-    """Attach popularity rankings from Eastmoney (primary) and THS (supplementary)."""
-    print("Fetching popularity rankings ...")
-    ths_data = {}
-
-    codes = [s['code'] for s in new_highs]
-    stock_pairs = [(s['prefix'], s['code']) for s in new_highs]
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        f_ths = executor.submit(_fetch_ths_popularity_for_stocks, codes, fetch_daily_kline)
-
-        def fetch_all_em():
-            result = {}
-            with ThreadPoolExecutor(max_workers=10) as inner_ex:
-                futures = {inner_ex.submit(_fetch_em_stock_rank, p, c): c
-                           for p, c in stock_pairs}
-                for f in as_completed(futures):
-                    code = futures[f]
-                    try:
-                        res = f.result()
-                        if res:
-                            result[code] = res
-                    except Exception:
-                        pass
-            return result
-
-        f_em = executor.submit(fetch_all_em)
-        em_data = f_em.result()
-        ths_data = f_ths.result()
-
-    print(f"  Eastmoney per-stock: {len(em_data)} stocks, THS per-stock: {len(ths_data)} stocks")
+    """Attach popularity rankings from Eastmoney and THS."""
+    em_data, ths_data = aggregator.fetch_popularity_batch(new_highs)
 
     matched = 0
     for stock in new_highs:
         code = stock['code']
         em = em_data.get(code, {})
-        ths = ths_data.get(code, {})
+        ths_info = ths_data.get(code, {})
 
         stock['em_rank'] = em.get('em_rank', 0)
         stock['em_rank_change'] = em.get('em_rank_change', 0)
 
-        stock['ths_rank'] = ths.get('ths_rank', 0)
-        stock['ths_rank_change'] = ths.get('ths_rank_change', 0)
-        stock['ths_hot_value'] = ths.get('ths_hot_value', '0')
-        stock['ths_analysis'] = ths.get('ths_analysis', '')
+        stock['ths_rank'] = ths_info.get('ths_rank', 0)
+        stock['ths_rank_change'] = ths_info.get('ths_rank_change', 0)
+        stock['ths_hot_value'] = ths_info.get('ths_hot_value', '0')
+        stock['ths_analysis'] = ths_info.get('ths_analysis', '')
 
         existing = stock.get('recent_announcements', [])
         if not existing:
-            ths_news = ths.get('ths_news', [])
+            ths_news = ths_info.get('ths_news', [])
             if ths_news:
                 stock['recent_announcements'] = [{'text': t, 'url': ''} for t in ths_news]
 
@@ -862,95 +661,30 @@ def fetch_popularity(new_highs):
     return new_highs
 def fetch_market_sentiment():
     """Fetch market sentiment indicators.
-    Primary source: THS. Fallback: Eastmoney.
+    Data fetching delegated to aggregator (with THS/EM fallback).
+    Cycle detection and derived metrics computed here.
     """
-    from datetime import date
-    today_str = date.today().strftime('%Y%m%d')
-    sentiment = {
-        'limit_up': 0, 'limit_down': 0, 'broken_limit_up': 0, 'broken_rate': 0,
-        'consecutive_limit_up': 0, 'advance': 0, 'decline': 0, 'flat': 0,
-        'advance_decline_ratio': 0, 'cycle_phase': '', 'cycle_description': '',
-    }
-
-    # 1. Limit-up pool — THS primary, EM fallback
-    try:
-        count, consecutive = ths_fetch_limit_up_pool()
-        sentiment['limit_up'] = count
-        sentiment['consecutive_limit_up'] = consecutive
-    except Exception as e:
-        print(f"  [THS] 涨停池失败: {e}, 尝试东方财富...")
-        try:
-            count, consecutive = em_fetch_limit_up_pool(today_str)
-            sentiment['limit_up'] = count
-            sentiment['consecutive_limit_up'] = consecutive
-        except Exception as e2:
-            print(f"  [WARN] 涨停池获取全部失败: {e2}")
-
-    # 2. Limit-down pool — THS primary, EM fallback
-    try:
-        sentiment['limit_down'] = ths_fetch_limit_down_pool()
-    except Exception as e:
-        print(f"  [THS] 跌停池失败: {e}, 尝试东方财富...")
-        try:
-            sentiment['limit_down'] = em_fetch_limit_down_pool(today_str)
-        except Exception as e2:
-            print(f"  [WARN] 跌停池获取全部失败: {e2}")
-
-    # 3. Broken limit-up pool — THS primary, EM fallback
-    try:
-        sentiment['broken_limit_up'] = ths_fetch_broken_pool()
-    except Exception as e:
-        print(f"  [THS] 炸板池失败: {e}, 尝试东方财富...")
-        try:
-            sentiment['broken_limit_up'] = em_fetch_broken_pool(today_str)
-        except Exception as e2:
-            print(f"  [WARN] 炸板池获取全部失败: {e2}")
+    sentiment = aggregator.fetch_market_sentiment_data()
 
     # Calculate broken rate
-    total_attempted = sentiment['limit_up'] + sentiment['broken_limit_up']
+    sentiment.setdefault('broken_rate', 0)
+    total_attempted = sentiment['limit_up'] + sentiment.get('broken_limit_up', 0)
     if total_attempted > 0:
         sentiment['broken_rate'] = round(sentiment['broken_limit_up'] / total_attempted * 100, 1)
 
-    # 4. Advance/Decline counts (Eastmoney only)
-    try:
-        advance, decline, flat = fetch_advance_decline()
-        sentiment['advance'] = advance
-        sentiment['decline'] = decline
-        sentiment['flat'] = flat
-        if decline > 0:
-            sentiment['advance_decline_ratio'] = round(advance / decline, 2)
-        elif advance > 0:
-            sentiment['advance_decline_ratio'] = 99.0
-        else:
-            sentiment['advance_decline_ratio'] = 1.0
-    except Exception as e:
-        print(f"  [WARN] Failed to fetch advance/decline counts: {e}")
+    # Calculate advance/decline ratio (keep 0 if data unavailable, matching original)
+    advance = sentiment.get('advance', 0)
+    decline = sentiment.get('decline', 0)
+    if decline > 0:
+        sentiment['advance_decline_ratio'] = round(advance / decline, 2)
+    elif advance > 0:
+        sentiment['advance_decline_ratio'] = 99.0
+    elif advance == 0 and decline == 0:
+        sentiment.setdefault('advance_decline_ratio', 1.0)
+    else:
+        sentiment['advance_decline_ratio'] = 1.0
 
-    # 5. Top heat theme from THS
-    heat_info = ths_fetch_top_heat_theme()
-    if heat_info:
-        sentiment['top_heat_theme'] = heat_info['name']
-        sentiment['top_heat_score'] = heat_info['heat_score']
-        sentiment['top_heat_detail'] = heat_info['detail']
-
-    # 6. Market hottest concept from THS
-    hot_name, hot_chg = ths_fetch_market_hot_concept()
-    if hot_name:
-        sentiment['market_hot_concept'] = hot_name
-        sentiment['market_hot_concept_chg'] = hot_chg
-
-    # 7. Market hottest industry from THS
-    try:
-        industry_ranking = fetch_ths_industry_ranking()
-        if industry_ranking:
-            top = industry_ranking[0]
-            sentiment['market_hot_industry'] = top[1]
-            sentiment['market_hot_industry_chg'] = top[2]
-            print(f"  [THS] 市场最热行业: {top[1]} ({top[2]:+.2f}%)")
-    except Exception as e:
-        print(f"  [WARN] Failed to fetch THS industry ranking: {e}")
-
-    # 8. Detect cycle phase
+    # Detect cycle phase
     phase, description = detect_market_cycle(sentiment)
     sentiment['cycle_phase'] = phase
     sentiment['cycle_description'] = description
@@ -1038,7 +772,7 @@ def main():
     print("=" * 60)
 
     # Clear per-scan hfq cache
-    clear_hfq_cache()
+    aggregator.clear_hfq_cache()
 
     # Step 0a: Fetch market sentiment
     print("Fetching market sentiment...")
@@ -1110,7 +844,7 @@ def main():
     print(f"Market sentiment saved to {sentiment_file}")
 
     # Step 0: Get stock list
-    stock_list = get_all_codes()
+    stock_list = aggregator.get_all_codes()
     print(f"Total A-share stocks: {len(stock_list)}")
 
     # Step 1: Historical highs
@@ -1118,7 +852,7 @@ def main():
     print(f"Got historical data for {len(historical)} stocks")
 
     # Step 2: Real-time data
-    realtime = get_realtime_data(stock_list)
+    realtime = aggregator.get_realtime_data(stock_list)
 
     trading_now = _is_trading_session()
     offline_mode = not trading_now
@@ -1186,33 +920,11 @@ def main():
     # Step 6: Extra metrics
     new_highs = add_extra_metrics(new_highs, daily_klines_cache)
 
-    # Step 7-10: Fetch data in parallel
-    print("Fetching data (THS concepts, EM turnover, EM announcements) in parallel...")
-    with ThreadPoolExecutor(max_workers=3) as executor:
-        future_concepts = executor.submit(fetch_all_concepts, list(new_highs))
-        future_turnover = executor.submit(fetch_free_float_turnover, list(new_highs))
-        future_announcements = executor.submit(fetch_stock_announcements, list(new_highs), 14)
-
-        concepts_result = future_concepts.result()
-        turnover_result = future_turnover.result()
-        announcements_result = future_announcements.result()
-
-    concepts_map = {s['code']: s for s in concepts_result}
-    turnover_map = {s['code']: s for s in turnover_result}
-    announcements_map = {s['code']: s for s in announcements_result}
-    for s in new_highs:
-        code = s['code']
-        if code in concepts_map:
-            s['industry'] = concepts_map[code].get('industry', s.get('industry', ''))
-            s['concept'] = concepts_map[code].get('concept', s.get('concept', ''))
-            if concepts_map[code].get('_concept_codes'):
-                s['_concept_codes'] = concepts_map[code]['_concept_codes']
-            if concepts_map[code].get('_concept_chg_map'):
-                s['_concept_chg_map'] = concepts_map[code]['_concept_chg_map']
-        if code in turnover_map:
-            s['turnover'] = turnover_map[code].get('turnover', s.get('turnover', 0))
-        if code in announcements_map:
-            s['recent_announcements'] = announcements_map[code].get('recent_announcements', [])
+    # Step 7-10: Fetch concepts, turnover, announcements
+    print("Fetching data (THS concepts, EM turnover, EM announcements)...")
+    new_highs = fetch_all_concepts(new_highs)
+    new_highs = fetch_free_float_turnover(new_highs)
+    new_highs = fetch_stock_announcements(new_highs, 14)
 
     # Assign driving concept
     new_highs, board_ranks, hottest = assign_driving_concept(new_highs)

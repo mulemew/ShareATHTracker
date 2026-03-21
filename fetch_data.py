@@ -1218,24 +1218,75 @@ def _fetch_eastmoney_popularity():
     return result
 
 
-def _fetch_ths_popularity():
-    """Fetch THS (同花顺) hot stock ranking. Returns dict {code: {rank, rate, analysis}}."""
-    result = {}
+def _fetch_ths_stock_rank(code, today_str, yesterday_str):
+    """Fetch THS hot rank for a single stock (today + yesterday for rank change).
+    Uses https://eq.10jqka.com.cn/earlyInterpret API.
+    Returns dict with ths_rank, ths_rank_change, ths_hot_value.
+    """
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Referer': 'https://www.10jqka.com.cn/',
+    }
+    result = {'ths_rank': 0, 'ths_rank_change': 0, 'ths_hot_value': '0', 'ths_analysis': ''}
+
     try:
-        url = ('https://dq.10jqka.com.cn/fuyao/hot_list_data/out/hot_list/v1/stock'
-               '?stock_type=a&type=hour&list_type=normal')
-        headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+        url = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
+               f'?con=index&act=getIndexData&stockCode={code}&date={today_str}')
         r = requests.get(url, headers=headers, timeout=TIMEOUT)
-        stock_list = r.json().get('data', {}).get('stock_list', [])
-        for i, item in enumerate(stock_list):
-            code = item.get('code', '')
-            result[code] = {
-                'ths_rank': i + 1,
-                'ths_hot_value': item.get('rate', '0'),
-                'ths_analysis': item.get('analyse', ''),
-            }
-    except Exception as e:
-        print(f"  THS popularity fetch failed: {e}")
+        data = r.json().get('data', {})
+        info = data.get('stockInfo', {})
+        today_rank = int(info.get('hotRank', 0))
+        result['ths_rank'] = today_rank
+        result['ths_hot_value'] = info.get('volume', '0')  # 成交额
+    except Exception:
+        return result
+
+    # Fetch yesterday's rank for rank change calculation
+    if today_rank > 0 and yesterday_str:
+        try:
+            url2 = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
+                    f'?con=index&act=getIndexData&stockCode={code}&date={yesterday_str}')
+            r2 = requests.get(url2, headers=headers, timeout=TIMEOUT)
+            info2 = r2.json().get('data', {}).get('stockInfo', {})
+            yesterday_rank = int(info2.get('hotRank', 0))
+            if yesterday_rank > 0:
+                # Positive means rank improved (went up in hotness)
+                result['ths_rank_change'] = yesterday_rank - today_rank
+        except Exception:
+            pass
+
+    return result
+
+
+def _fetch_ths_popularity_for_stocks(codes):
+    """Fetch THS hot rank for a list of stock codes in parallel.
+    Returns dict {code: {ths_rank, ths_rank_change, ths_hot_value}}.
+    """
+    from datetime import date, timedelta
+
+    # Determine today and yesterday date strings (YYYYMMDD)
+    # Use the last trading day's kline to find correct dates
+    ref_klines = fetch_daily_kline('sh', '000001', days=5)
+    if ref_klines and len(ref_klines) >= 2:
+        today_str = ref_klines[-1][0].replace('-', '')
+        yesterday_str = ref_klines[-2][0].replace('-', '')
+    else:
+        today_str = date.today().strftime('%Y%m%d')
+        yesterday_str = (date.today() - timedelta(days=1)).strftime('%Y%m%d')
+
+    print(f"  THS per-stock query: {len(codes)} stocks, date={today_str}, prev={yesterday_str}")
+
+    result = {}
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        futures = {executor.submit(_fetch_ths_stock_rank, code, today_str, yesterday_str): code
+                   for code in codes}
+        for f in as_completed(futures):
+            code = futures[f]
+            try:
+                result[code] = f.result()
+            except Exception:
+                pass
+
     return result
 
 
@@ -1245,9 +1296,11 @@ def fetch_popularity(new_highs):
     em_data = {}
     ths_data = {}
 
+    codes = [s['code'] for s in new_highs]
+
     with ThreadPoolExecutor(max_workers=2) as executor:
         f_em = executor.submit(_fetch_eastmoney_popularity)
-        f_ths = executor.submit(_fetch_ths_popularity)
+        f_ths = executor.submit(_fetch_ths_popularity_for_stocks, codes)
         em_data = f_em.result()
         ths_data = f_ths.result()
 
@@ -1262,6 +1315,7 @@ def fetch_popularity(new_highs):
         stock['em_rank'] = em.get('em_rank', 0)
         stock['em_rank_change'] = em.get('em_rank_change', 0)
         stock['ths_rank'] = ths.get('ths_rank', 0)
+        stock['ths_rank_change'] = ths.get('ths_rank_change', 0)
         stock['ths_hot_value'] = ths.get('ths_hot_value', '0')
         stock['ths_analysis'] = ths.get('ths_analysis', '')
 

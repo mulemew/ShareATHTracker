@@ -30,6 +30,8 @@ KEEP_ALIVE_INTERVAL_SECONDS = 300
 # EdgeOne Pages deployment config
 EDGEONE_TOKEN = "REDACTED"
 EDGEONE_PROJECT = "ashare-ath-tracker"
+EDGEONE_PROJECT_ID = "pages-m1g8jexzh8rt"
+EDGEONE_API = "https://pages-api.edgeone.ai/v1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
@@ -133,6 +135,20 @@ def deploy_to_edgeone():
                     break
             else:
                 log.info("EdgeOne Pages deploy succeeded")
+
+            # Disable access protection (deployment re-enables it each time)
+            try:
+                resp = req_lib.post(EDGEONE_API, json={
+                    "Action": "ModifyPagesProject",
+                    "ProjectId": EDGEONE_PROJECT_ID,
+                    "AccessControl": {"Switch": "off"},
+                }, headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {EDGEONE_TOKEN}",
+                }, timeout=15)
+                log.info(f"EdgeOne access control disabled: {resp.json().get('Code', '?')}")
+            except Exception as e2:
+                log.warning(f"EdgeOne disable access control failed: {e2}")
         else:
             log.error(f"EdgeOne deploy failed (rc={result.returncode}): "
                        f"{result.stderr or result.stdout}")

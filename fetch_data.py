@@ -26,10 +26,19 @@ MAX_WORKERS = 30
 TIMEOUT = 8
 
 # Increase default connection pool size to avoid "Connection pool is full" warnings
+# Also patch the global default adapter so third-party libs (easyquotation) benefit
 _adapter = HTTPAdapter(pool_connections=50, pool_maxsize=50)
 requests_session = requests.Session()
 requests_session.mount('https://', _adapter)
 requests_session.mount('http://', _adapter)
+
+# Patch requests.Session default so easyquotation etc. also use larger pool
+_orig_session_init = requests.Session.__init__
+def _patched_session_init(self, *args, **kwargs):
+    _orig_session_init(self, *args, **kwargs)
+    self.mount('https://', HTTPAdapter(pool_connections=50, pool_maxsize=50))
+    self.mount('http://', HTTPAdapter(pool_connections=50, pool_maxsize=50))
+requests.Session.__init__ = _patched_session_init
 
 # --- Module-level cache for stock code updates ---
 _last_code_update_date = None

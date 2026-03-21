@@ -1496,30 +1496,33 @@ def main():
         sentiment['limit_down'] = last_valid.get('limit_down', 0)
         sentiment['advance_decline_ratio'] = last_valid.get('advance_decline_ratio', 0)
 
-    # Count consecutive ice days from history (before today)
-    ice_consecutive = 0
-    if sentiment['cycle_phase'] == '冰点':
-        ice_consecutive = 1  # today counts as 1
+    # Count consecutive days for current phase (works for all phases, not just ice)
+    current_phase = sentiment['cycle_phase']
+    phase_consecutive = 0
+    if current_phase:
+        phase_consecutive = 1  # today counts as 1
         # Walk backwards through history
         for entry in reversed(history):
             if entry.get('date') == today_date:
                 continue  # skip today if already recorded
-            if entry.get('cycle_phase') == '冰点':
-                ice_consecutive += 1
+            if entry.get('cycle_phase') == current_phase:
+                phase_consecutive += 1
             else:
                 break
 
-    sentiment['ice_consecutive'] = ice_consecutive
+    sentiment['phase_consecutive'] = phase_consecutive
+    # Keep ice_consecutive for backward compat
+    sentiment['ice_consecutive'] = phase_consecutive if current_phase == '冰点' else 0
 
-    # Update display phase for consecutive ice
-    if ice_consecutive >= 2:
+    # display_phase kept for backward compat (二冰/三冰 style)
+    if current_phase == '冰点' and phase_consecutive >= 2:
         num_map = {2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 7: '七', 8: '八', 9: '九', 10: '十'}
-        prefix = num_map.get(ice_consecutive, str(ice_consecutive))
+        prefix = num_map.get(phase_consecutive, str(phase_consecutive))
         sentiment['display_phase'] = f'{prefix}冰'
     else:
-        sentiment['display_phase'] = sentiment['cycle_phase']
+        sentiment['display_phase'] = current_phase
 
-    print(f"  Consecutive ice days: {ice_consecutive}, display: {sentiment['display_phase']}")
+    print(f"  Phase: {current_phase}, consecutive: {phase_consecutive}")
 
     # Only record to history if this is a valid trading-day record (not empty weekend data)
     if not sentiment_is_empty:

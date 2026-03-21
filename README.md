@@ -6,3 +6,220 @@ colorTo: blue
 sdk: docker
 pinned: false
 ---
+
+# A股历史新高雷达
+
+全自动扫描 A 股全市场（~5000 只），筛选股价创上市以来历史新高的个股，计算多维度指标并生成可视化报告。
+
+## 功能概览
+
+- **全市场扫描** — 覆盖沪深主板、创业板、科创板全部 A 股
+- **两阶段筛选** — 缓存快筛 + 实时 K 线验证，减少误判
+- **11 项量化指标** — 回落幅度、连续新高天数、MA 偏离、牛市涨幅、综合强度评分等
+- **多因子驱动题材** — 热度历史 × 当日热度 × 新高股共现度 × 涨跌方向，自动匹配每只股票的核心驱动概念
+- **市场情绪周期** — 涨停/跌停/连板/涨跌比综合评分，划分冰点 / 回暖 / 高潮 / 退潮四个阶段
+- **可视化报告** — 赛博朋克风格单页 HTML，ECharts 图表支持拖拽缩放，适配 100+ 只股票
+- **定时运行** — 交易日盘中自动扫描，非交易时段使用上一交易日数据
+- **CDN 部署** — 报告自动上传 Cloudflare R2，可对外访问
+
+## 项目结构
+
+```
+AShareATHTracker/
+├── app.py                    # FastAPI 入口 + APScheduler 定时任务
+├── fetch_data.py             # 主流水线：筛选 → 指标计算 → 数据富化
+├── generate_report.py        # 将 JSON 数据注入 HTML 模板生成报告
+├── output_report.html        # 报告模板 (ECharts + TailwindCSS + GSAP)
+├── datasources/
+│   ├── __init__.py           # 共享配置、HTTP 连接池、重试装饰器
+│   ├── aggregator.py         # 数据聚合层：并发调度、超时管理、降级逻辑
+│   ├── easyquotation_ds.py   # 全部 A 股代码 & 实时行情
+│   ├── tencent.py            # 月K线 / 日K线 / 后复权K线 (腾讯)
+│   ├── ths.py                # 概念行业 / 热度排名 / 涨跌停池 (同花顺)
+│   └── eastmoney.py          # 换手率 / 公告新闻 / 人气排名 (东方财富)
+├── Dockerfile                # Docker 容器构建
+├── requirements.txt          # Python 依赖
+└── baseline_backup/          # 基线数据备份
+```
+
+## 架构设计
+
+```
+┌──────────────────────────────────────────────────────────┐
+│  app.py — FastAPI + APScheduler (60s 周期)               │
+│    GET /           → 直接返回报告 HTML                    │
+│    GET /api/status → 运行状态 JSON                       │
+└──────────────┬──────────────────────┬────────────────────┘
+               │ run_scan()           │ deploy_to_r2()
+               ▼                      ▼
+┌──────────────────────────┐   ┌─────────────────┐
+│  fetch_data.py           │   │ Cloudflare R2   │
+│  (12 步流水线)            │   └─────────────────┘
+└──────────────┬───────────┘
+               │ 只调用 aggregator
+               ▼
+┌──────────────────────────────────────────────────────────┐
+│  aggregator.py — 数据聚合层                               │
+│  ThreadPoolExecutor · as_completed 超时 · 降级回退        │
+└───┬──────────┬───────────┬───────────┬───────────────────┘
+    │          │           │           │
+    ▼          ▼           ▼           ▼
+easyquotation  tencent     ths       eastmoney
+ (代码/行情)   (K线)     (概念/热度)  (换手/公告/人气)
+```
+
+**关键设计原则：**
+
+- `fetch_data.py` 不直接调用任何数据源，统一通过 `aggregator.py` 访问
+- 新增数据源只需：① 创建 `datasources/xxx.py` ② 在 `aggregator.py` 接入
+- 三层重试机制：HTTP 层 (urllib3 Retry) → 批量任务超时 (ThreadPoolExecutor) → 应用层 (@retry 装饰器)
+
+## 主流水线
+
+| 步骤 | 说明 | 并发方式 |
+|------|------|---------|
+| Step 0 | 市场情绪 (涨停/跌停/连板/涨跌比) | THS 优先，EM 回退 |
+| Step 1 | 获取全部 A 股代码 (~5000) | 单次调用，按日缓存 |
+| Step 2 | 历史月K线最高价 | 30 并发，增量缓存 |
+| Step 3 | 实时行情对比 | easyquotation 批量 |
+| Step 4 | 两阶段筛选验证 | 10 并发重新拉取 |
+| Step 5 | 预取日K线 (250天) | 30 并发 |
+| Step 6 | 11 项指标计算 | 本地计算 |
+| Step 7 | 扩展指标 (ATH 连续/MA 跌破) | 本地计算 |
+| Step 8-10 | 概念 + 换手率 + 公告 | 3 任务并行，每任务内 30 并发 |
+| Step 11 | 驱动题材匹配 | 多因子评分 |
+| Step 12 | 人气排名 (东财 + 同花顺) | 2 源并行 |
+
+## 指标说明
+
+### 基础指标 (calculate_metrics)
+
+| # | 指标 | 说明 |
+|---|------|------|
+| 1 | pullback_pct | 新高后回落幅度 % |
+| 2 | consecutive_new_high_days | 连续新高天数 (日线逐日比较) |
+| 3 | ma5_deviation | 当前价偏离 MA5 百分比 |
+| 4 | gap_to_new_high | 隔日再创新高所需涨幅 % |
+| 5 | drop_to_break_ma5 | 隔日跌破 MA5 所需跌幅 % |
+| 6 | gain_from_low | 距历史最低价涨幅 % |
+| 7 | gain_since_924 | 本轮牛市涨幅 (自 2024-09-24) |
+| 8 | ipo_price | IPO 发行价 (后复权修正) |
+| 9 | ma10 / ma20 / ma20_deviation | 均线及偏离度 |
+| 10 | volume_ratio | 量比 (今日成交量 / 5日均量) |
+| 11 | strength_score | 综合强度评分 (0-100) |
+
+### 扩展指标 (add_extra_metrics)
+
+| 指标 | 说明 |
+|------|------|
+| true_consecutive_ath_days | 真实连续历史新高天数 (对比月K历史最高) |
+| days_since_prev_ath | 距上一次历史新高间隔天数 |
+| longest_daily_higher_high | 近一年最长连续创高天数 |
+| broke_ma5/10/20_after_ath | 上次新高后是否跌破过 MA5/10/20 |
+
+### 综合强度评分权重
+
+```
+连续新高天数    × 5  (上限 30 分)
+回落幅度       × 2  (上限 10 分)
+MA5 正偏离     × 2  (上限 15 分)
+MA20 正偏离    × 1  (上限 20 分)
+量比           × 5  (上限 15 分)
+牛市涨幅 >50%       (+10 分)
+─────────────────────────────
+总分上限: 100 分
+```
+
+## 市场情绪周期
+
+根据 5 项指标综合评分判定短期市场周期阶段：
+
+| 指标 | 权重说明 |
+|------|---------|
+| 涨停数量 | <20 扣分，>70 加分 |
+| 涨跌比 | <0.4 扣分，>1.3 加分 |
+| 炸板率 | >50% 扣分，<20% 加分 |
+| 连板高度 | 0 扣分，>3 加分 |
+| 跌停数量 | >30 扣分，<5 加分 |
+
+| 评分区间 | 阶段 | 含义 |
+|---------|------|------|
+| ≥7 | 高潮 | 情绪亢奋，注意追高风险 |
+| 2~6 | 回暖 | 赚钱效应修复，可适度参与 |
+| -3~1 | 退潮 | 高位股分歧，控制仓位 |
+| ≤-4 | 冰点 | 极度低迷，往往酝酿反转 |
+
+## 报告可视化
+
+报告为单页 HTML，包含以下图表（均支持 100+ 只股票）：
+
+| 图表 | 类型 | 大数据量适配 |
+|------|------|------------|
+| 强势度评分排名 | 横向柱状图 | >30 只启用 Y 轴 dataZoom 滑块 |
+| 连续新高 × 牛市涨幅 | 气泡散点图 | >30 只隐藏标签，>60 只缩小气泡 |
+| 本轮牛市涨幅 vs 历史最大涨幅 | 分组柱状图 | >25 只启用 X 轴 dataZoom 滑块 |
+| 换手率 × 新高后回落 | 散点图 | >30 只隐藏标签，>50 只降低透明度 |
+| 风险收益矩阵 | 散点图 + 颜色映射 | 同上 |
+| TOP6 多维雷达 | 雷达图 | 固定 6 只 |
+| 板块分布 | 环形图 | 自适应 |
+| 概念热度树图 | Treemap | 自适应 |
+
+## 超时与容错配置
+
+```python
+# HTTP 请求超时
+TIMEOUT      = 8s    # 普通 API
+TIMEOUT_LONG = 15s   # 大数据量 API
+
+# 批量任务超时 (ThreadPoolExecutor)
+BATCH_TIMEOUT_LARGE  = 300s   # 月K全量扫描 (~5000 只)
+BATCH_TIMEOUT_MEDIUM = 180s   # 验证/换手率/人气 (~100-200 只)
+BATCH_TIMEOUT_SMALL  = 120s   # 概念/公告/日K预取
+BATCH_TIMEOUT_MINI   = 90s    # 行业排名 (~84 只)
+
+# HTTP 层自动重试
+urllib3.Retry(total=2, backoff_factor=0.3, status_forcelist=[502, 503, 504])
+```
+
+## 部署
+
+### Docker (Hugging Face Spaces)
+
+```bash
+docker build -t ath-tracker .
+docker run -p 7860:7860 ath-tracker
+```
+
+访问 `http://localhost:7860` 查看报告。
+
+### 本地运行
+
+```bash
+pip install -r requirements.txt
+python fetch_data.py        # 单次运行流水线
+python generate_report.py   # 生成报告
+python app.py               # 启动服务 + 定时任务
+```
+
+### 环境变量 (可选)
+
+| 变量 | 用途 |
+|------|------|
+| `R2_ENDPOINT` | Cloudflare R2 端点 |
+| `R2_ACCESS_KEY` | R2 Access Key |
+| `R2_SECRET_KEY` | R2 Secret Key |
+| `R2_BUCKET` | R2 Bucket 名称 |
+| `KEEP_ALIVE_URL` | Hugging Face Spaces 保活 URL |
+
+## 依赖
+
+| 包 | 用途 |
+|----|------|
+| easyquotation | A 股代码列表 & 实时行情 |
+| requests | HTTP 客户端 (共享连接池) |
+| fastapi + uvicorn | Web 服务 |
+| apscheduler | 后台定时任务 |
+
+## 免责声明
+
+本项目仅供学习研究使用，不构成任何投资建议。股市有风险，投资需谨慎。

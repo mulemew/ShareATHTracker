@@ -1,10 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-A股历史新高股票筛选器
-Step 1: 获取所有A股月K线历史最高价
-Step 2: 获取当日实时数据，比较是否创新高
-Step 3: 对创新高的股票获取日K线，计算各项指标
+A股历史新高股票筛选器 - 主流水线
+
+Pipeline:
+  Step 0:  获取市场情绪指标 (涨停/跌停/连板/涨跌比)
+  Step 1:  获取全部A股代码
+  Step 2:  获取历史月K线最高价 (带增量缓存)
+  Step 3:  获取实时行情, 与历史最高价比较
+  Step 4:  两阶段筛选: 缓存快筛 → 重新拉取K线验证
+  Step 5:  预取日K线 (250天, 并行)
+  Step 6:  计算11项指标 (回落/连板/MA偏离/牛市涨幅/强度评分等)
+  Step 7:  计算扩展指标 (ATH连续天数/MA跌破分析/前高间隔等)
+  Step 8-10: 并行获取概念行业/换手率/公告新闻
+  Step 11: 匹配驱动题材 (多因子评分)
+  Step 12: 获取人气排名 (东财+同花顺)
 """
 
 import json
@@ -260,7 +270,7 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
             else:
                 stock['gain_since_924'] = 0
 
-        # 9. IPO price
+        # 8. IPO price
         fo = stock.get('first_open', 0)
         if fo < 0:
             hfq_price = aggregator.ipo_price_hfq(stock.get('prefix', ''), stock.get('code', ''))
@@ -268,7 +278,7 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
         else:
             stock['ipo_price'] = fo
 
-        # 10. MAs
+        # 9. MAs
         if len(closes) >= 20:
             ma20 = sum(closes[-20:]) / 20
             stock['ma20'] = round(ma20, 2)
@@ -277,13 +287,13 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
             ma10 = sum(closes[-10:]) / 10
             stock['ma10'] = round(ma10, 2)
 
-        # Volume ratio
+        # 10. Volume ratio
         if len(volumes) >= 6:
             avg_vol_5 = sum(volumes[-6:-1]) / 5
             if avg_vol_5 > 0:
                 stock['volume_ratio'] = round(volumes[-1] / avg_vol_5, 2)
 
-        # Strength score
+        # 11. Strength score (composite)
         score = 0
         score += min(consecutive_days * 5, 30)
         score += min(max(0, -pullback_pct) * 2, 10)

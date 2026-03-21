@@ -7,7 +7,7 @@ A股历史新高雷达 - Hugging Face Spaces (FastAPI) 入口
 
 import os
 import sys
-import subprocess
+
 import threading
 import traceback
 import logging
@@ -27,11 +27,10 @@ SCAN_INTERVAL_SECONDS = 60
 KEEP_ALIVE_URL = "https://huggingface.co/spaces/kuailedubage/AShareATHTracker"
 KEEP_ALIVE_INTERVAL_SECONDS = 300
 
-# EdgeOne Pages deployment config
-EDGEONE_TOKEN = "REDACTED"
-EDGEONE_PROJECT = "ashare-ath-tracker"
-EDGEONE_PROJECT_ID = "pages-m1g8jexzh8rt"
-EDGEONE_API = "https://pages-api.edgeone.ai/v1"
+# Cloudflare Pages deployment config
+CF_ACCOUNT_ID = "REDACTED"
+CF_API_TOKEN = "REDACTED"
+CF_PAGES_PROJECT = "iashare"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
@@ -106,54 +105,33 @@ def _is_trading_window() -> bool:
 
 
 # ---------------------------------------------------------------------------
-# EdgeOne Pages deployment
+# Cloudflare Pages deployment
 # ---------------------------------------------------------------------------
-def deploy_to_edgeone():
-    """Deploy index.html to EdgeOne Pages. Non-blocking — errors are logged but
-    do not affect the scan pipeline."""
+def deploy_to_cloudflare():
+    """Deploy index.html to Cloudflare Pages via Direct Upload API.
+    Non-blocking — errors are logged but do not affect the scan pipeline."""
     if not os.path.exists(INDEX_FILE):
-        log.warning("EdgeOne deploy skipped: index.html not found")
+        log.warning("Cloudflare deploy skipped: index.html not found")
         return
     try:
-        deploy_dir = os.path.join(BASE_DIR, "_edgeone_deploy")
-        os.makedirs(deploy_dir, exist_ok=True)
-        # Copy index.html to a clean deploy directory
-        import shutil
-        shutil.copy2(INDEX_FILE, os.path.join(deploy_dir, "index.html"))
-
-        result = subprocess.run(
-            ["edgeone", "pages", "deploy", deploy_dir,
-             "-n", EDGEONE_PROJECT, "-t", EDGEONE_TOKEN],
-            capture_output=True, text=True, timeout=120,
-        )
-        if result.returncode == 0:
-            # Extract deploy URL from output
-            for line in result.stdout.splitlines():
-                if line.startswith("EDGEONE_DEPLOY_URL="):
-                    url = line.split("=", 1)[1]
-                    log.info(f"EdgeOne Pages deployed: {url}")
-                    break
-            else:
-                log.info("EdgeOne Pages deploy succeeded")
-
-            # Disable access protection (deployment re-enables it each time)
-            try:
-                resp = req_lib.post(EDGEONE_API, json={
-                    "Action": "ModifyPagesProject",
-                    "ProjectId": EDGEONE_PROJECT_ID,
-                    "AccessControl": {"Switch": "off"},
-                }, headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {EDGEONE_TOKEN}",
-                }, timeout=15)
-                log.info(f"EdgeOne access control disabled: {resp.json().get('Code', '?')}")
-            except Exception as e2:
-                log.warning(f"EdgeOne disable access control failed: {e2}")
+        url = (f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}"
+               f"/pages/projects/{CF_PAGES_PROJECT}/deployments")
+        with open(INDEX_FILE, "rb") as f:
+            resp = req_lib.post(
+                url,
+                headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
+                files={"index.html": ("index.html", f, "text/html")},
+                timeout=120,
+            )
+        data = resp.json()
+        if data.get("success"):
+            deploy_url = data.get("result", {}).get("url", "unknown")
+            log.info(f"Cloudflare Pages deployed: {deploy_url}")
         else:
-            log.error(f"EdgeOne deploy failed (rc={result.returncode}): "
-                       f"{result.stderr or result.stdout}")
+            errors = data.get("errors", [])
+            log.error(f"Cloudflare Pages deploy failed: {errors}")
     except Exception as e:
-        log.error(f"EdgeOne deploy error: {e}")
+        log.error(f"Cloudflare Pages deploy error: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -177,8 +155,8 @@ def run_scan() -> str:
         fetch_data.main()
         generate_report.main()
 
-        # Deploy to EdgeOne Pages
-        deploy_to_edgeone()
+        # Deploy to Cloudflare Pages
+        deploy_to_cloudflare()
 
         now_str = _now_cst().strftime("%Y-%m-%d %H:%M:%S")
         status = f"最近更新: {now_str} CST {trading_note}"

@@ -1,0 +1,426 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+数据聚合层 - 封装所有数据源调用、并发调度、降级逻辑
+
+fetch_data.py 只通过此模块访问数据，不直接调用任何具体数据源。
+新增数据源时只需：1) 创建新的 datasources/xxx.py  2) 在此文件中接入调用。
+"""
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from datasources import MAX_WORKERS
+from datasources import tencent, ths, eastmoney, easyquotation_ds
+
+
+# =====================================================================
+#  股票代码 & 实时行情
+# =====================================================================
+
+def get_all_codes():
+    """获取全部 A 股代码列表。"""
+    return easyquotation_ds.get_all_codes()
+
+
+def get_realtime_data(stock_list):
+    """获取实时行情。"""
+    return easyquotation_ds.get_realtime_data(stock_list)
+
+
+# =====================================================================
+#  K 线数据 (腾讯)
+# =====================================================================
+
+def clear_hfq_cache():
+    """清除后复权月 K 缓存，每轮扫描开始时调用。"""
+    tencent.clear_hfq_cache()
+
+
+def fetch_monthly_klines_batch(to_fetch):
+    """批量获取月 K 线历史最高价。
+
+    Args:
+        to_fetch: [(prefix, code, board), ...]
+    Returns:
+        {code: result_dict}
+    """
+    results = {}
+    total = len(to_fetch)
+    done = 0
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        futures = {}
+        for prefix, code, board in to_fetch:
+            f = executor.submit(tencent.fetch_monthly_kline, prefix, code)
+            futures[f] = (code, board)
+        for future in as_completed(futures):
+            code, board = futures[future]
+            done += 1
+            if done % 200 == 0:
+                print(f"  Progress: {done}/{total}")
+            try:
+                res = future.result()
+                if res:
+                    res['board'] = board
+                    results[code] = res
+            except Exception:
+                pass
+    return results
+
+
+def fetch_daily_kline(prefix, code, days=60):
+    """获取单只股票日 K 线。"""
+    return tencent.fetch_daily_kline(prefix, code, days)
+
+
+def prefetch_daily_klines(stocks, days=250):
+    """批量预取日 K 线。
+
+    Args:
+        stocks: [{'prefix': ..., 'code': ...}, ...]
+    Returns:
+        {code: klines_list}
+    """
+    print(f"Pre-fetching daily klines ({days} days) for {len(stocks)} stocks...")
+    cache = {}
+    with ThreadPoolExecutor(max_workers=20) as executor:
+        futures = {
+            executor.submit(tencent.fetch_daily_kline, s['prefix'], s['code'], days): s['code']
+            for s in stocks
+        }
+        for f in as_completed(futures):
+            code = futures[f]
+            try:
+                klines = f.result()
+                if klines:
+                    cache[code] = klines
+            except Exception:
+                pass
+    print(f"  Pre-fetched daily klines for {len(cache)}/{len(stocks)} stocks")
+    return cache
+
+
+def verify_candidates_batch(candidates, prefix_map, offline_mode=False):
+    """批量验证创新高候选股票（重新拉取月 K + 日 K）。
+
+    Args:
+        candidates: [(code, rt_dict, hist_dict), ...]
+        prefix_map: {code: prefix}
+        offline_mode: 是否非交易时段
+    Returns:
+        (verified_dict, offline_mode)
+        verified_dict: {code: (rt, hist, fresh, daily_ath, daily_ath_date)}
+    """
+    from datetime import date
+    today_str = date.today().strftime('%Y-%m-%d')
+
+    if not offline_mode:
+        ref_klines = tencent.fetch_daily_kline('sh', '000001', days=5)
+        if ref_klines and ref_klines[-1][0] < today_str:
+            offline_mode = True
+            print(f"  Auto-detected offline: last kline date={ref_klines[-1][0]}, today={today_str}")
+        elif not ref_klines:
+            print("  Warning: could not fetch reference kline for auto-detection")
+
+    def _verify_one(item):
+        code, rt, hist = item
+        prefix = prefix_map.get(code, hist.get('prefix', 'sz'))
+        fresh = tencent.fetch_monthly_kline(prefix, code)
+        daily_ath = 0
+        daily_ath_date = ''
+        daily_klines = tencent.fetch_daily_kline(prefix, code, days=30)
+        if daily_klines:
+            bars = daily_klines[:-1] if offline_mode else [k for k in daily_klines if k[0] < today_str]
+            for k in bars:
+                try:
+                    h = float(k[3])
+                    if h > daily_ath:
+                        daily_ath = h
+                        daily_ath_date = k[0]
+                except (ValueError, IndexError):
+                    continue
+        return code, rt, hist, fresh, daily_ath, daily_ath_date
+
+    results = {}
+    with ThreadPoolExecutor(max_workers=20) as executor:
+        futures = [executor.submit(_verify_one, c) for c in candidates]
+        for f in as_completed(futures):
+            try:
+                code, rt, hist, fresh, daily_ath, daily_ath_date = f.result()
+                results[code] = (rt, hist, fresh, daily_ath, daily_ath_date)
+            except Exception:
+                pass
+    return results, offline_mode
+
+
+def gain_from_low_hfq(prefix, code):
+    """后复权计算距历史低点涨幅。"""
+    return tencent.gain_from_low_hfq(prefix, code)
+
+
+def ipo_price_hfq(prefix, code):
+    """后复权 IPO 价格。"""
+    return tencent.ipo_price_hfq(prefix, code)
+
+
+# =====================================================================
+#  概念 & 行业 (同花顺 / 东方财富)
+# =====================================================================
+
+def fetch_all_concepts_batch(stocks):
+    """批量获取 THS 行业 & 概念标签。
+
+    Args:
+        stocks: [{'code': ...}, ...]
+    Returns:
+        {code: (industry, concept, concept_codes, concept_chg_map, industry_codes)}
+    """
+    print(f"Fetching industry/concept from THS for {len(stocks)} stocks...")
+    results = {}
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        futures = {
+            executor.submit(ths.fetch_stock_concepts, s['code']): s['code']
+            for s in stocks
+        }
+        for f in as_completed(futures):
+            code = futures[f]
+            try:
+                results[code] = f.result()
+            except Exception:
+                pass
+    updated = sum(1 for v in results.values() if v[0] is not None)
+    print(f"  Updated industry/concept for {updated}/{len(stocks)} stocks")
+    return results
+
+
+def fetch_concept_heat():
+    """获取 THS 概念板块热度排名。
+    Returns: (by_code, by_name, history_names)
+    """
+    return ths.fetch_concept_heat()
+
+
+def fetch_concept_board_rankings():
+    """获取东方财富概念板块涨跌排名。
+    Returns: (by_name, by_code)
+    """
+    return eastmoney.fetch_concept_board_rankings()
+
+
+def fetch_industry_ranking():
+    """获取 THS 行业板块涨跌排名。
+    Returns: [(code, name, change_pct), ...] sorted desc
+    """
+    return ths.fetch_industry_ranking()
+
+
+# =====================================================================
+#  换手率 & 公告 (东方财富)
+# =====================================================================
+
+def fetch_free_float_turnover_batch(stocks):
+    """批量获取实际换手率（自由流通股本口径）。
+
+    Args:
+        stocks: [{'code': ..., 'turnover': ...}, ...]
+    Returns:
+        {code: actual_turnover}
+    """
+    print(f"Fetching actual turnover (free-float) for {len(stocks)} stocks...")
+    results = {}
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        futures = [executor.submit(eastmoney.fetch_free_float_turnover_for_stock, s) for s in stocks]
+        for f in as_completed(futures):
+            try:
+                code, turnover = f.result()
+                if turnover is not None:
+                    results[code] = turnover
+            except Exception:
+                pass
+    print(f"  Updated actual turnover for {len(results)}/{len(stocks)} stocks")
+    return results
+
+
+def fetch_announcements_batch(stocks, days=14):
+    """批量获取近期公告 + 新闻。
+
+    Args:
+        stocks: [{'code': ...}, ...]
+        days: 公告回溯天数
+    Returns:
+        {code: combined_list}
+    """
+    from datetime import date, timedelta
+    today = date.today().strftime('%Y-%m-%d')
+    start_date = (date.today() - timedelta(days=days)).strftime('%Y-%m-%d')
+
+    news_cache = eastmoney.get_news_cache()
+    if news_cache['date'] != today:
+        news_cache['date'] = today
+        news_cache['data'] = {}
+
+    cached = news_cache['data']
+    to_fetch = [s for s in stocks if s['code'] not in cached]
+
+    if not to_fetch:
+        print(f"News/announcements: all {len(stocks)} stocks cached for today, skipping fetch")
+        return {s['code']: cached.get(s['code'], []) for s in stocks}
+
+    print(f"Fetching announcements + news ({start_date} ~ {today}) for {len(to_fetch)} stocks "
+          f"({len(stocks) - len(to_fetch)} cached)...")
+
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        futures = [
+            executor.submit(eastmoney.fetch_announcements_for_stock, s, start_date, today)
+            for s in to_fetch
+        ]
+        for f in as_completed(futures):
+            try:
+                code, items = f.result()
+                cached[code] = items
+            except Exception:
+                pass
+
+    results = {}
+    updated = 0
+    for s in stocks:
+        items = cached.get(s['code'], [])
+        results[s['code']] = items
+        if items:
+            updated += 1
+    print(f"  Found news/announcements for {updated}/{len(stocks)} stocks")
+    return results
+
+
+# =====================================================================
+#  人气排名 (东方财富 + 同花顺)
+# =====================================================================
+
+def fetch_popularity_batch(stocks):
+    """批量获取人气排名：东方财富逐只 + 同花顺逐只，双源并行。
+
+    Args:
+        stocks: [{'prefix': ..., 'code': ...}, ...]
+    Returns:
+        (em_data, ths_data) — 各为 {code: {rank_info}}
+    """
+    print("Fetching popularity rankings ...")
+    codes = [s['code'] for s in stocks]
+    stock_pairs = [(s['prefix'], s['code']) for s in stocks]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        f_ths = executor.submit(
+            ths.fetch_popularity_for_stocks, codes, tencent.fetch_daily_kline,
+        )
+
+        def _fetch_all_em():
+            result = {}
+            with ThreadPoolExecutor(max_workers=10) as inner:
+                futures = {
+                    inner.submit(eastmoney.fetch_stock_rank, p, c): c
+                    for p, c in stock_pairs
+                }
+                for f in as_completed(futures):
+                    code = futures[f]
+                    try:
+                        res = f.result()
+                        if res:
+                            result[code] = res
+                    except Exception:
+                        pass
+            return result
+
+        f_em = executor.submit(_fetch_all_em)
+        em_data = f_em.result()
+        ths_data = f_ths.result()
+
+    print(f"  Eastmoney per-stock: {len(em_data)} stocks, THS per-stock: {len(ths_data)} stocks")
+    return em_data, ths_data
+
+
+# =====================================================================
+#  市场情绪 (同花顺主 + 东方财富备)
+# =====================================================================
+
+def fetch_market_sentiment_data():
+    """获取市场情绪原始数据（涨跌停池、涨跌家数、热门题材等）。
+
+    降级逻辑：涨跌停池以同花顺为主，失败时自动切换东方财富。
+    Returns:
+        dict — 原始情绪指标，不含周期判断
+    """
+    from datetime import date
+    today_str = date.today().strftime('%Y%m%d')
+
+    sentiment = {
+        'limit_up': 0, 'limit_down': 0, 'broken_limit_up': 0,
+        'consecutive_limit_up': 0, 'advance': 0, 'decline': 0, 'flat': 0,
+    }
+
+    # 1. 涨停池 — THS primary, EM fallback
+    try:
+        count, consecutive = ths.fetch_limit_up_pool()
+        sentiment['limit_up'] = count
+        sentiment['consecutive_limit_up'] = consecutive
+    except Exception as e:
+        print(f"  [THS] 涨停池失败: {e}, 尝试东方财富...")
+        try:
+            count, consecutive = eastmoney.fetch_limit_up_pool_fallback(today_str)
+            sentiment['limit_up'] = count
+            sentiment['consecutive_limit_up'] = consecutive
+        except Exception as e2:
+            print(f"  [WARN] 涨停池获取全部失败: {e2}")
+
+    # 2. 跌停池 — THS primary, EM fallback
+    try:
+        sentiment['limit_down'] = ths.fetch_limit_down_pool()
+    except Exception as e:
+        print(f"  [THS] 跌停池失败: {e}, 尝试东方财富...")
+        try:
+            sentiment['limit_down'] = eastmoney.fetch_limit_down_pool_fallback(today_str)
+        except Exception as e2:
+            print(f"  [WARN] 跌停池获取全部失败: {e2}")
+
+    # 3. 炸板池 — THS primary, EM fallback
+    try:
+        sentiment['broken_limit_up'] = ths.fetch_broken_pool()
+    except Exception as e:
+        print(f"  [THS] 炸板池失败: {e}, 尝试东方财富...")
+        try:
+            sentiment['broken_limit_up'] = eastmoney.fetch_broken_pool_fallback(today_str)
+        except Exception as e2:
+            print(f"  [WARN] 炸板池获取全部失败: {e2}")
+
+    # 4. 涨跌家数 (EM only)
+    try:
+        advance, decline, flat = eastmoney.fetch_advance_decline()
+        sentiment['advance'] = advance
+        sentiment['decline'] = decline
+        sentiment['flat'] = flat
+    except Exception as e:
+        print(f"  [WARN] Failed to fetch advance/decline counts: {e}")
+
+    # 5. 最热题材 (THS)
+    heat_info = ths.fetch_top_heat_theme()
+    if heat_info:
+        sentiment['top_heat_theme'] = heat_info['name']
+        sentiment['top_heat_score'] = heat_info['heat_score']
+        sentiment['top_heat_detail'] = heat_info['detail']
+
+    # 6. 市场最热概念 (THS)
+    hot_name, hot_chg = ths.fetch_market_hot_concept()
+    if hot_name:
+        sentiment['market_hot_concept'] = hot_name
+        sentiment['market_hot_concept_chg'] = hot_chg
+
+    # 7. 市场最热行业 (THS)
+    try:
+        industry_ranking = ths.fetch_industry_ranking()
+        if industry_ranking:
+            top = industry_ranking[0]
+            sentiment['market_hot_industry'] = top[1]
+            sentiment['market_hot_industry_chg'] = top[2]
+            print(f"  [THS] 市场最热行业: {top[1]} ({top[2]:+.2f}%)")
+    except Exception as e:
+        print(f"  [WARN] Failed to fetch THS industry ranking: {e}")
+
+    return sentiment

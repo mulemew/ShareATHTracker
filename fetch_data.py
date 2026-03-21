@@ -1521,6 +1521,14 @@ def assign_driving_concept(new_highs):
           f"board_chg matched: {board_matched}, unmatched: {board_unmatched})")
 
     # --- Compute ATH "hottest" summary values ---
+    # Market hottest industry: highest change_pct from THS industry boards across ATH stocks
+    market_hot_industry = ''
+    market_hot_industry_chg = -999
+    for bid, info in ths_industry_pool.items():
+        if info['chg'] > market_hot_industry_chg:
+            market_hot_industry_chg = info['chg']
+            market_hot_industry = info['name']
+
     # ATH hottest industry: most new-high stocks
     industry_count = {}
     for s in new_highs:
@@ -1535,12 +1543,15 @@ def assign_driving_concept(new_highs):
     ath_hot_concept_cnt = concept_peer_count.get(ath_hot_concept, 0)
 
     hottest = {
+        'market_hot_industry': market_hot_industry,
+        'market_hot_industry_chg': round(market_hot_industry_chg, 2) if market_hot_industry else 0,
         'ath_hot_industry': ath_hot_industry,
         'ath_hot_industry_cnt': ath_hot_industry_cnt,
         'ath_hot_concept': ath_hot_concept,
         'ath_hot_concept_cnt': ath_hot_concept_cnt,
     }
-    print(f"  Hottest: ATH industry={ath_hot_industry}({ath_hot_industry_cnt}), "
+    print(f"  Hottest: market industry={market_hot_industry}({market_hot_industry_chg:+.2f}%), "
+          f"ATH industry={ath_hot_industry}({ath_hot_industry_cnt}), "
           f"ATH concept={ath_hot_concept}({ath_hot_concept_cnt})")
 
     # Return board_ranks for frontend treemap (keyed by name, with id and change_pct)
@@ -1928,32 +1939,19 @@ def fetch_market_sentiment():
     except Exception as e:
         print(f"  [WARN] Failed to fetch top heat theme: {e}")
 
-    # 6. Market hottest industry/concept from Eastmoney board rankings (full market)
+    # 6. Market hottest concept from THS block_top (sorted by change_pct)
+    #    Market hottest industry: deferred to assign_driving_concept (from ATH stocks' THS board data)
     try:
-        # Concept boards: m:90+t:3, sorted by change_pct desc
-        concept_url = ('https://push2.eastmoney.com/api/qt/clist/get'
-                       '?pn=1&pz=1&po=1&np=1&fltt=2&invt=2&fid=f3'
-                       '&fs=m:90+t:3&fields=f3,f14')
-        r = requests.get(concept_url, timeout=TIMEOUT, headers=em_headers)
-        top_concept = ((r.json().get('data') or {}).get('diff') or [{}])[0]
-        sentiment['market_hot_concept'] = top_concept.get('f14', '')
-        sentiment['market_hot_concept_chg'] = round(top_concept.get('f3', 0), 2)
-        print(f"  [EM] 市场最热题材: {sentiment['market_hot_concept']} ({sentiment['market_hot_concept_chg']:+.2f}%)")
+        ths_heat_url2 = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
+        r = requests.get(ths_heat_url2, timeout=10, headers=ths_headers)
+        heat_boards = r.json().get('data', [])
+        if heat_boards:
+            top_by_chg = max(heat_boards, key=lambda b: b.get('change', -999))
+            sentiment['market_hot_concept'] = top_by_chg.get('name', '')
+            sentiment['market_hot_concept_chg'] = round(top_by_chg.get('change', 0), 2)
+            print(f"  [THS] 市场最热题材: {sentiment['market_hot_concept']} ({sentiment['market_hot_concept_chg']:+.2f}%)")
     except Exception as e:
         print(f"  [WARN] Failed to fetch market hottest concept: {e}")
-
-    try:
-        # Industry boards: m:90+t:2, sorted by change_pct desc
-        industry_url = ('https://push2.eastmoney.com/api/qt/clist/get'
-                        '?pn=1&pz=1&po=1&np=1&fltt=2&invt=2&fid=f3'
-                        '&fs=m:90+t:2&fields=f3,f14')
-        r = requests.get(industry_url, timeout=TIMEOUT, headers=em_headers)
-        top_industry = ((r.json().get('data') or {}).get('diff') or [{}])[0]
-        sentiment['market_hot_industry'] = top_industry.get('f14', '')
-        sentiment['market_hot_industry_chg'] = round(top_industry.get('f3', 0), 2)
-        print(f"  [EM] 市场最热行业: {sentiment['market_hot_industry']} ({sentiment['market_hot_industry_chg']:+.2f}%)")
-    except Exception as e:
-        print(f"  [WARN] Failed to fetch market hottest industry: {e}")
 
     # 7. Detect cycle phase
     phase, description = detect_market_cycle(sentiment)

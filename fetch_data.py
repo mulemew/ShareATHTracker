@@ -865,8 +865,7 @@ def fetch_stock_concepts(code):
                 if any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
                     continue
                 concepts.append(name)
-                if board_code:
-                    concept_codes.append(board_code)
+                concept_codes.append(board_code or '')
 
         # Take top industry (most specific: last one is usually broadest, first is specific)
         industry = industries[0] if industries else ''
@@ -1191,12 +1190,14 @@ def fetch_concept_board_rankings():
         for rank, it in enumerate(items, 1):
             name = it.get('f14', '')
             code = it.get('f12', '')  # e.g. "BK0877"
-            pct = it.get('f3', 0) or 0
+            pct = float(it.get('f3', 0) or 0)
             if name:
-                by_name[name] = {'rank': rank, 'change_pct': pct / 1 if isinstance(pct, float) else pct, 'code': code}
+                by_name[name] = {'rank': rank, 'change_pct': pct, 'code': code}
             if code:
-                by_code[code] = {'rank': rank, 'change_pct': pct / 1 if isinstance(pct, float) else pct, 'name': name}
-        print(f"  Loaded {len(by_name)} concept board rankings (top: {items[0].get('f14','')} {items[0].get('f3',0)}%)")
+                by_code[code] = {'rank': rank, 'change_pct': pct, 'name': name}
+        print(f"  Loaded {len(by_name)} concept board rankings "
+              f"(top: {items[0].get('f14','')} {items[0].get('f3',0)}%, "
+              f"bottom: {items[-1].get('f14','')} {items[-1].get('f3',0)}%)")
         return by_name, by_code
     except Exception as e:
         print(f"  [WARN] Failed to fetch concept board rankings: {e}")

@@ -99,8 +99,10 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
   <div class="grid grid-cols-2 md:grid-cols-5 gap-4 mb-8" id="kpiCards">
     <!-- First card: cycle phase (filled by renderCycleIndicator) -->
     <div class="card stat-card p-6 text-center" id="cycleKpiCard">
-      <div class="mono text-xs tracking-[3px] text-gray-500 mb-2">短线周期</div>
-      <div class="text-3xl md:text-4xl font-black" id="cyclePhase" style="letter-spacing:6px">--</div>
+      <div class="text-3xl mb-1" id="cycleIcon">◈</div>
+      <div class="text-3xl md:text-4xl font-black mono" id="cyclePhase">--</div>
+      <div class="text-xs text-gray-500 mt-1 mono" id="cycleCount"></div>
+      <div class="text-sm text-gray-400 mt-2">短线情绪周期</div>
     </div>
     <!-- Remaining filled by JS -->
   </div>
@@ -500,12 +502,16 @@ function fillTable(){
 function renderCycleIndicator(){
   const phaseColors={'冰点':'#00bfff','退潮':'#8888aa','回暖':'#ffd700','高潮':'#ff4444'};
   const phaseGlows={'冰点':'0 0 20px rgba(0,191,255,.5)','退潮':'0 0 15px rgba(136,136,170,.3)','回暖':'0 0 20px rgba(255,215,0,.5)','高潮':'0 0 20px rgba(255,68,68,.5)'};
-  const display=SENTIMENT.display_phase||SENTIMENT.cycle_phase||'--';
-  const base=SENTIMENT.cycle_phase||'--';
-  const color=phaseColors[base]||'#8888aa';
-  const glow=phaseGlows[base]||'';
+  const phase=SENTIMENT.cycle_phase||'--';
+  const count=SENTIMENT.phase_consecutive||0;
+  const color=phaseColors[phase]||'#8888aa';
+  const glow=phaseGlows[phase]||'';
+  const iconEl=document.getElementById('cycleIcon');
   const phaseEl=document.getElementById('cyclePhase');
-  if(phaseEl){phaseEl.textContent=display;phaseEl.style.color=color;phaseEl.style.textShadow=glow;}
+  const countEl=document.getElementById('cycleCount');
+  if(iconEl){iconEl.style.color=color;iconEl.style.textShadow=glow;}
+  if(phaseEl){phaseEl.textContent=phase;phaseEl.style.color=color;phaseEl.style.textShadow=glow;}
+  if(countEl){countEl.textContent=count>0?count:'';}
 }
 
 // ===== INIT =====

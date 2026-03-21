@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-从 new_high_stocks.json 读取数据，注入 output/report.html 模板，生成 index.html
+从 new_high_stocks.json 读取数据，注入 output_report.html 模板，生成 index.html
 """
 
 import json

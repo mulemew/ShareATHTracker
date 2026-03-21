@@ -1,6 +1,15 @@
 __pycache__/
 *.pyc
+
+# 运行时生成的缓存和数据文件
 historical_highs.json
 new_high_stocks.json
+market_sentiment.json
+board_ranks.json
+sentiment_history.json
 index.html
+
+# 临时文件
 *.tmp
+baseline_backup/
+output/

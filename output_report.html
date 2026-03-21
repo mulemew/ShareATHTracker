@@ -13,8 +13,22 @@
 <style>
 :root{--bg:#0a0a1a;--bg2:#0f0f2a;--bg3:#141438;--cyan:#00fff2;--magenta:#ff00ff;--purple:#7b2ff7;--pink:#ff6bda;--gold:#ffd700;--green:#00cc66;--red:#ff4444;--text:#e0e0ff;--text2:#8888aa;--glow-cyan:0 0 20px rgba(0,255,242,.3);--glow-mag:0 0 20px rgba(255,0,255,.3);--glow-purple:0 0 20px rgba(123,47,247,.3)}
 *{margin:0;padding:0;box-sizing:border-box}
-html{scroll-behavior:smooth}
-body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overflow-x:hidden;min-height:100vh}
+html{scroll-behavior:smooth;scroll-snap-type:y mandatory;height:100%;overflow-y:scroll}
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overflow-x:hidden;height:100%}
+.fp-section{height:100vh;scroll-snap-align:start;display:flex;flex-direction:column;overflow:hidden;position:relative}
+.fp-section.fp-scroll{overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch}
+.fp-inner{flex:1;display:flex;flex-direction:column;max-width:80rem;width:100%;margin:0 auto;padding:2rem 2rem 1.5rem;min-height:0}
+.fp-title{flex-shrink:0;margin-bottom:1rem}
+.fp-body{flex:1;min-height:0}
+.fp-body .card{min-height:0}
+.fp-body [id$="Chart"]{width:100%;height:100%}
+.fp-nav{position:fixed;right:14px;top:50%;transform:translateY(-50%);z-index:9990;display:flex;flex-direction:column;gap:10px}
+.fp-dot{width:9px;height:9px;border-radius:50%;background:rgba(255,255,255,.15);cursor:pointer;transition:all .3s;position:relative}
+.fp-dot.active{background:var(--cyan);box-shadow:0 0 12px rgba(0,255,242,.5);width:11px;height:11px}
+.fp-dot:hover{background:rgba(0,255,242,.4)}
+.fp-dot::after{content:attr(data-label);position:absolute;right:20px;top:50%;transform:translateY(-50%);font-size:10px;letter-spacing:.5px;color:var(--text2);opacity:0;transition:opacity .2s;white-space:nowrap;pointer-events:none;font-family:'JetBrains Mono',monospace;background:rgba(10,10,26,.9);padding:2px 8px;border-radius:4px}
+.fp-dot:hover::after,.fp-dot.active::after{opacity:1}
+.fp-page-num{position:absolute;bottom:16px;right:40px;font-family:'JetBrains Mono',monospace;font-size:11px;color:rgba(255,255,255,.1);letter-spacing:2px}
 .mono{font-family:'JetBrains Mono',monospace}
 .neon-border{border:1px solid rgba(0,255,242,.15);box-shadow:inset 0 0 30px rgba(0,255,242,.03)}
 .neon-glow{text-shadow:0 0 10px var(--cyan),0 0 40px rgba(0,255,242,.2)}
@@ -58,7 +72,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 .pulse{animation:pulse-glow 2s ease-in-out infinite}
 @keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
 .float-anim{animation:float 6s ease-in-out infinite}
-.section{opacity:0;transform:translateY(40px);transition:opacity .6s ease,transform .6s ease}
+.section{opacity:0;transform:translateY(30px)}
 .news-tooltip{position:fixed;z-index:9999;background:#1a1a2e;border:1px solid #333;border-radius:8px;padding:10px 14px;max-width:420px;font-size:12px;line-height:1.8;color:#ccc;box-shadow:0 8px 32px rgba(0,0,0,.6);pointer-events:auto;display:none}
 .news-tooltip a{color:#7af;text-decoration:underline;text-decoration-color:rgba(119,170,255,.4)}
 .news-tooltip a:hover{color:#adf;text-decoration-color:#adf}
@@ -72,7 +86,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 <div class="scanline"></div>
 
 <!-- HERO SECTION -->
-<section class="hero-bg min-h-screen flex flex-col items-center justify-center relative px-4" id="hero">
+<section class="fp-section hero-bg flex flex-col items-center justify-center relative px-4" id="hero" data-page="0">
   <div class="absolute inset-0 overflow-hidden pointer-events-none">
     <div class="absolute w-96 h-96 rounded-full bg-purple-600/5 blur-3xl top-10 -left-20 float-anim"></div>
     <div class="absolute w-80 h-80 rounded-full bg-cyan-400/5 blur-3xl bottom-20 right-10 float-anim" style="animation-delay:-3s"></div>
@@ -93,92 +107,119 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
   </div>
 </section>
 <!-- DASHBOARD KPI SECTION -->
-<section class="py-20 px-4 md:px-8 max-w-7xl mx-auto section" id="dashboard">
-  <div class="flex items-center gap-3 mb-12">
+<section class="fp-section section" id="dashboard" data-page="1">
+<div class="fp-inner">
+  <div class="fp-title flex items-center gap-3">
     <div class="w-1 h-8 bg-gradient-to-b from-cyan-400 to-transparent rounded-full"></div>
     <h2 class="text-2xl font-bold tracking-tight">全景概览</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-cyan-400/20 to-transparent ml-4"></div>
   </div>
-  <div class="grid grid-cols-2 md:grid-cols-5 gap-4 mb-8" id="kpiCards">
-    <!-- First card: cycle phase (filled by renderCycleIndicator) -->
+  <div class="fp-body flex flex-col gap-6 justify-center" style="padding-top:2vh;padding-bottom:2vh">
+  <div class="grid grid-cols-2 md:grid-cols-5 gap-4" id="kpiCards">
     <div class="card stat-card p-6 text-center" id="cycleKpiCard">
       <div class="text-3xl mb-1" id="cycleIcon">◈</div>
       <div class="text-3xl md:text-4xl font-black mono" id="cyclePhase">--</div>
       <div class="text-xs text-gray-500 mt-1 mono" id="cycleCount"></div>
       <div class="text-sm text-gray-400 mt-2">短线情绪周期</div>
     </div>
-    <!-- Remaining filled by JS -->
   </div>
-  <!-- Secondary stats row -->
   <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3" id="secondaryStats">
-    <!-- Filled by JS -->
   </div>
+  </div>
+</div>
+<div class="fp-page-num">01 / 07</div>
 </section>
 
-<!-- CHARTS ROW 1: TreeMap + Board Distribution -->
-<section class="py-12 px-4 md:px-8 max-w-7xl mx-auto section" id="chartsRow1">
-  <div class="flex items-center gap-3 mb-8">
-    <div class="w-1 h-8 bg-gradient-to-b from-magenta-400 to-transparent rounded-full" style="background:linear-gradient(to bottom,var(--magenta),transparent)"></div>
+<!-- CHARTS: Concept Heat + Board Distribution -->
+<section class="fp-section section" id="chartsRow1a" data-page="2">
+<div class="fp-inner">
+  <div class="fp-title flex items-center gap-3">
+    <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--magenta),transparent)"></div>
     <h2 class="text-2xl font-bold tracking-tight">题材概念热力 · 板块分布</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-purple-500/20 to-transparent ml-4"></div>
   </div>
-  <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-    <div class="card p-4 lg:col-span-2"><div id="treemapChart" style="height:400px"></div></div>
-    <div class="card p-4"><div id="boardPieChart" style="height:400px"></div></div>
+  <div class="fp-body grid grid-cols-1 lg:grid-cols-3 gap-4">
+    <div class="card p-4 lg:col-span-2 flex"><div id="treemapChart" class="flex-1"></div></div>
+    <div class="card p-4 flex"><div id="boardPieChart" class="flex-1"></div></div>
   </div>
-  <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6">
-    <div class="card p-4"><div id="mcapDistChart" style="height:380px"></div></div>
-    <div class="card p-4"><div id="conceptBarChart" style="height:380px"></div></div>
-  </div>
+</div>
+<div class="fp-page-num">02 / 07</div>
 </section>
 
-<!-- CHARTS ROW 2: Strength Bar + Bubble Scatter -->
-<section class="py-12 px-4 md:px-8 max-w-7xl mx-auto section" id="chartsRow2">
-  <div class="flex items-center gap-3 mb-8">
-    <div class="w-1 h-8 bg-gradient-to-b from-green-400 to-transparent rounded-full" style="background:linear-gradient(to bottom,var(--green),transparent)"></div>
+<!-- CHARTS: Market Cap + Concept Frequency -->
+<section class="fp-section section" id="chartsRow1b" data-page="3">
+<div class="fp-inner">
+  <div class="fp-title flex items-center gap-3">
+    <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--purple),transparent)"></div>
+    <h2 class="text-2xl font-bold tracking-tight">市值分布 · 概念频率</h2>
+    <div class="flex-1 h-px bg-gradient-to-r from-purple-500/20 to-transparent ml-4"></div>
+  </div>
+  <div class="fp-body grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="card p-4 flex"><div id="mcapDistChart" class="flex-1"></div></div>
+    <div class="card p-4 flex"><div id="conceptBarChart" class="flex-1"></div></div>
+  </div>
+</div>
+<div class="fp-page-num">03 / 07</div>
+</section>
+
+<!-- CHARTS: Strength Bar + Bubble Scatter -->
+<section class="fp-section section" id="chartsRow2" data-page="4">
+<div class="fp-inner">
+  <div class="fp-title flex items-center gap-3">
+    <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--green),transparent)"></div>
     <h2 class="text-2xl font-bold tracking-tight">强度评分 · 牛市动能</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-green-500/20 to-transparent ml-4"></div>
   </div>
-  <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-    <div class="card p-4"><div id="strengthBarChart" style="height:500px"></div></div>
-    <div class="card p-4"><div id="bubbleChart" style="height:450px"></div></div>
+  <div class="fp-body grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="card p-4 flex"><div id="strengthBarChart" class="flex-1"></div></div>
+    <div class="card p-4 flex"><div id="bubbleChart" class="flex-1"></div></div>
   </div>
+</div>
+<div class="fp-page-num">04 / 07</div>
 </section>
 
-<!-- CHARTS ROW 3: Gain Comparison + Turnover vs Pullback -->
-<section class="py-12 px-4 md:px-8 max-w-7xl mx-auto section" id="chartsRow3">
-  <div class="flex items-center gap-3 mb-8">
-    <div class="w-1 h-8 bg-gradient-to-b to-transparent rounded-full" style="background:linear-gradient(to bottom,var(--gold),transparent)"></div>
+<!-- CHARTS: Gain Comparison + Turnover vs Pullback -->
+<section class="fp-section section" id="chartsRow3" data-page="5">
+<div class="fp-inner">
+  <div class="fp-title flex items-center gap-3">
+    <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--gold),transparent)"></div>
     <h2 class="text-2xl font-bold tracking-tight">涨幅对比 · 量价关系</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-yellow-500/20 to-transparent ml-4"></div>
   </div>
-  <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-    <div class="card p-4"><div id="gainCompareChart" style="height:420px"></div></div>
-    <div class="card p-4"><div id="turnoverScatterChart" style="height:420px"></div></div>
+  <div class="fp-body grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="card p-4 flex"><div id="gainCompareChart" class="flex-1"></div></div>
+    <div class="card p-4 flex"><div id="turnoverScatterChart" class="flex-1"></div></div>
   </div>
+</div>
+<div class="fp-page-num">05 / 07</div>
 </section>
 
-<!-- CHARTS ROW 4: MA Deviation Radar + Risk/Reward Matrix -->
-<section class="py-12 px-4 md:px-8 max-w-7xl mx-auto section" id="chartsRow4">
-  <div class="flex items-center gap-3 mb-8">
-    <div class="w-1 h-8 bg-gradient-to-b to-transparent rounded-full" style="background:linear-gradient(to bottom,var(--pink),transparent)"></div>
+<!-- CHARTS: Radar + Risk/Reward Matrix -->
+<section class="fp-section section" id="chartsRow4" data-page="6">
+<div class="fp-inner">
+  <div class="fp-title flex items-center gap-3">
+    <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--pink),transparent)"></div>
     <h2 class="text-2xl font-bold tracking-tight">均线偏离 · 风险收益矩阵</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-pink-500/20 to-transparent ml-4"></div>
   </div>
-  <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-    <div class="card p-4"><div id="radarChart" style="height:450px"></div></div>
-    <div class="card p-4"><div id="riskRewardChart" style="height:450px"></div></div>
+  <div class="fp-body grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="card p-4 flex"><div id="radarChart" class="flex-1"></div></div>
+    <div class="card p-4 flex"><div id="riskRewardChart" class="flex-1"></div></div>
   </div>
+</div>
+<div class="fp-page-num">06 / 07</div>
 </section>
 <!-- DATA TABLE SECTION -->
-<section class="py-12 px-4 md:px-8 max-w-7xl mx-auto section" id="tableSection">
-  <div class="flex items-center gap-3 mb-8">
-    <div class="w-1 h-8 bg-gradient-to-b to-transparent rounded-full" style="background:linear-gradient(to bottom,var(--cyan),transparent)"></div>
+<section class="fp-section fp-scroll section" id="tableSection" data-page="7">
+<div class="fp-inner">
+  <div class="fp-title flex items-center gap-3">
+    <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--cyan),transparent)"></div>
     <h2 class="text-2xl font-bold tracking-tight">全量数据矩阵</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-cyan-500/20 to-transparent ml-4"></div>
   </div>
-  <div class="card p-6">
-    <div class="flex flex-wrap gap-4 mb-6 items-center">
+  <div class="fp-body" style="min-height:0;overflow:hidden">
+  <div class="card p-4 flex flex-col" style="flex:1;min-height:0">
+    <div class="flex flex-wrap gap-3 mb-4 items-center flex-shrink-0">
       <input type="text" class="search-input flex-1 min-w-[200px]" placeholder="搜索代码 / 名称 / 行业 / 概念..." id="searchInput">
       <div class="flex gap-2" id="boardFilters">
         <button class="tag tag-main cursor-pointer hover:opacity-80 board-filter active" data-board="all">全部</button>
@@ -187,21 +228,34 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
         <button class="tag tag-star cursor-pointer hover:opacity-80 board-filter" data-board="科创板">科创板</button>
       </div>
     </div>
-    <div class="table-container" style="max-height:600px;overflow-y:auto">
+    <div class="table-container" style="flex:1;min-height:0;overflow:auto">
       <table class="data-table" id="mainTable">
         <thead><tr id="tableHead"></tr></thead>
         <tbody id="tableBody"></tbody>
       </table>
     </div>
-    <div class="mt-4 text-xs text-gray-500 mono" id="tableCount"></div>
+    <div class="mt-2 text-xs text-gray-500 mono flex-shrink-0" id="tableCount"></div>
+    <div class="mt-1 text-center text-xs text-gray-700 flex-shrink-0">报告仅供研究参考，不做任何投资建议</div>
   </div>
+  </div>
+</div>
+<div class="fp-page-num">07 / 07</div>
 </section>
 
-<!-- FOOTER -->
-<section class="py-16 text-center">
-  <div class="mono text-xs text-gray-600 tracking-widest">A股历史新高雷达 · NEON NOIR · DATA CINEMA</div>
-  <div class="text-xs text-gray-700 mt-2">报告仅供研究参考，不做任何投资建议</div>
-</section>
+<!-- FOOTER (inside last snap section) -->
+<div style="height:0;scroll-snap-align:none"></div>
+
+<!-- DOT NAVIGATION -->
+<nav class="fp-nav" id="fpNav">
+  <div class="fp-dot active" data-idx="0" data-label="首页"></div>
+  <div class="fp-dot" data-idx="1" data-label="概览"></div>
+  <div class="fp-dot" data-idx="2" data-label="热力"></div>
+  <div class="fp-dot" data-idx="3" data-label="分布"></div>
+  <div class="fp-dot" data-idx="4" data-label="强度"></div>
+  <div class="fp-dot" data-idx="5" data-label="涨幅"></div>
+  <div class="fp-dot" data-idx="6" data-label="矩阵"></div>
+  <div class="fp-dot" data-idx="7" data-label="数据"></div>
+</nav>
 <script>
 // ===== DATA (injected by generate_report.py) =====
 const DATA=/*__DATA__*/[]/*__DATA_END__*/;
@@ -572,36 +626,124 @@ document.addEventListener('DOMContentLoaded',()=>{
     });
   });
 
-  // Resize
+  // Resize charts on window resize
   window.addEventListener('resize',()=>charts.forEach(c=>c&&c.resize()));
 
-  // Progress bar
-  const pb=document.getElementById('progressBar');
-  window.addEventListener('scroll',()=>{
-    const h=document.documentElement.scrollHeight-window.innerHeight;
-    const p=h>0?window.scrollY/h:0;
-    pb.style.transform=`scaleX(${p})`;
+  // ===== FULLPAGE NAVIGATION =====
+  const fpSections=document.querySelectorAll('.fp-section');
+  const fpDots=document.querySelectorAll('.fp-dot');
+  let currentPage=0;
+  const revealed=new Set();
+
+  // Dot click navigation
+  fpDots.forEach(dot=>{
+    dot.addEventListener('click',()=>{
+      const idx=+dot.dataset.idx;
+      if(fpSections[idx]){
+        fpSections[idx].scrollIntoView({behavior:'smooth'});
+      }
+    });
   });
 
-  // GSAP ScrollTrigger animations (with fallback if CDN fails)
-  try{
-    gsap.registerPlugin(ScrollTrigger);
-    gsap.utils.toArray('.section').forEach(el=>{
-      gsap.to(el,{opacity:1,y:0,duration:0.8,ease:'power2.out',scrollTrigger:{trigger:el,start:'top 85%',toggleActions:'play none none none'}});
+  // Track active section with IntersectionObserver
+  const fpObserver=new IntersectionObserver((entries)=>{
+    entries.forEach(entry=>{
+      if(entry.isIntersecting && entry.intersectionRatio>0.4){
+        const idx=+entry.target.dataset.page;
+        if(!isNaN(idx)){
+          currentPage=idx;
+          fpDots.forEach(d=>{
+            d.classList.toggle('active',+d.dataset.idx===idx);
+          });
+          // Resize charts in this section
+          charts.forEach(c=>c&&c.resize());
+          // Trigger reveal animation
+          if(!revealed.has(idx)){
+            revealed.add(idx);
+            revealPage(entry.target);
+          }
+        }
+      }
     });
-    // Hero parallax
-    gsap.to('#hero',{yPercent:20,ease:'none',scrollTrigger:{trigger:'#hero',start:'top top',end:'bottom top',scrub:true}});
-  }catch(e){
-    console.warn('GSAP not available, revealing sections directly',e);
-    document.querySelectorAll('.section').forEach(el=>{el.style.opacity='1';el.style.transform='none';});
+  },{threshold:[0.4,0.6]});
+  fpSections.forEach(s=>fpObserver.observe(s));
+
+  // Progress bar based on page index
+  const pb=document.getElementById('progressBar');
+  const updateProgress=()=>{
+    const total=fpSections.length-1;
+    pb.style.transform=`scaleX(${total>0?currentPage/total:0})`;
+  };
+
+  // Also track scroll position for progress bar
+  const scrollObserver=new IntersectionObserver((entries)=>{
+    entries.forEach(entry=>{
+      if(entry.isIntersecting){
+        const idx=+entry.target.dataset.page;
+        if(!isNaN(idx)){currentPage=idx;updateProgress()}
+      }
+    });
+  },{threshold:0.5});
+  fpSections.forEach(s=>scrollObserver.observe(s));
+
+  // Reveal animation for a page
+  function revealPage(section){
+    try{
+      if(typeof gsap!=='undefined'){
+        const els=section.querySelectorAll('.card,.fp-title,.stat-card,.search-input,.tag');
+        gsap.fromTo(els,
+          {opacity:0,y:30},
+          {opacity:1,y:0,duration:0.6,stagger:0.06,ease:'power2.out'}
+        );
+        // For section-level opacity
+        if(section.classList.contains('section')){
+          gsap.to(section,{opacity:1,y:0,duration:0.5,ease:'power2.out'});
+        }
+      }else{
+        section.style.opacity='1';
+        section.style.transform='none';
+      }
+    }catch(e){
+      section.style.opacity='1';
+      section.style.transform='none';
+    }
   }
 
-  // Safety fallback: reveal sections after 3s if still hidden
+  // Reveal hero immediately
+  revealed.add(0);
+
+  // GSAP: register but don't use ScrollTrigger for main animations (we use IntersectionObserver)
+  try{
+    if(typeof gsap!=='undefined'){
+      // Hero parallax still uses ScrollTrigger if available
+      if(typeof ScrollTrigger!=='undefined'){
+        gsap.registerPlugin(ScrollTrigger);
+      }
+    }
+  }catch(e){}
+
+  // Safety fallback: reveal all sections after 4s
   setTimeout(()=>{
     document.querySelectorAll('.section').forEach(el=>{
-      if(getComputedStyle(el).opacity==='0'){el.style.opacity='1';el.style.transform='none';}
+      if(getComputedStyle(el).opacity==='0'){
+        el.style.opacity='1';el.style.transform='none';
+      }
     });
-  },3000);
+    charts.forEach(c=>c&&c.resize());
+  },4000);
+
+  // Keyboard navigation
+  document.addEventListener('keydown',e=>{
+    if(e.key==='ArrowDown'||e.key==='PageDown'){
+      e.preventDefault();
+      const next=Math.min(currentPage+1,fpSections.length-1);
+      fpSections[next].scrollIntoView({behavior:'smooth'});
+    }else if(e.key==='ArrowUp'||e.key==='PageUp'){
+      e.preventDefault();
+      const prev=Math.max(currentPage-1,0);
+      fpSections[prev].scrollIntoView({behavior:'smooth'});
+    }
+  });
 });
 
 // --- Custom HTML tooltip for news/announcements with clickable links ---

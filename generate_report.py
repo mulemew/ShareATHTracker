@@ -9,7 +9,7 @@ import re
 import os
 from datetime import datetime, timezone, timedelta
 
-TEMPLATE_FILE = os.path.join(os.path.dirname(__file__), 'output', 'report.html')
+TEMPLATE_FILE = os.path.join(os.path.dirname(__file__), 'output_report.html')
 DATA_FILE = os.path.join(os.path.dirname(__file__), 'new_high_stocks.json')
 SENTIMENT_FILE = os.path.join(os.path.dirname(__file__), 'market_sentiment.json')
 OUTPUT_FILE = os.path.join(os.path.dirname(__file__), 'index.html')

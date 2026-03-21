@@ -274,28 +274,41 @@ function initChart(id){const el=document.getElementById(id);if(!el)return null;c
 function renderTreemap(){
   const c=initChart('treemapChart');if(!c)return;
   const conceptMap={};
+  // Also collect board codes for each concept (for BOARD_RANKS code lookup)
+  const conceptCodeMap={};
   DATA.forEach(d=>{
     if(!d.concept)return;
-    d.concept.split('/').forEach(tag=>{
+    const tags=d.concept.split('/');
+    const codes=(d.concept_codes||'').split('/');
+    tags.forEach((tag,i)=>{
       tag=tag.trim();if(!tag)return;
       if(!conceptMap[tag])conceptMap[tag]={count:0,stockDetails:[],totalChg:0,totalScore:0};
       conceptMap[tag].count++;
       conceptMap[tag].stockDetails.push({name:d.name,chg:d.change_pct,score:d.strength_score});
       conceptMap[tag].totalChg+=d.change_pct;
       conceptMap[tag].totalScore+=d.strength_score;
+      // Store first non-empty board code for this concept name
+      if(!conceptCodeMap[tag]&&codes[i]&&codes[i]!=='')conceptCodeMap[tag]=codes[i];
     });
   });
   function chgColor(avg){
     if(avg>=0){const t=Math.min(avg/12,1);const r=Math.round(120+135*t);const g=Math.round(60*(1-t));return `rgb(${r},${g},${Math.round(30*(1-t))})`}
     else{const t=Math.min(Math.abs(avg)/12,1);const g=Math.round(100+155*t);const r=Math.round(60*(1-t));return `rgb(${r},${g},${Math.round(30*(1-t))})`}
   }
+  // Lookup helper: try concept name first, then board code
+  function getBoardChg(tag){
+    if(tag in BOARD_RANKS)return BOARD_RANKS[tag];
+    const code=conceptCodeMap[tag];
+    if(code&&code in BOARD_RANKS)return BOARD_RANKS[code];
+    return null;
+  }
   const treeData=Object.entries(conceptMap)
     .sort((a,b)=>b[1].count-a[1].count)
     .map(([tag,info])=>{
       const avgChg=+(info.totalChg/info.count).toFixed(2);
       const avgScore=+(info.totalScore/info.count).toFixed(1);
-      // Look up board's own change_pct directly from BOARD_RANKS
-      const boardChg=(tag in BOARD_RANKS)?BOARD_RANKS[tag]:null;
+      // Look up board's own change_pct: by name or by code
+      const boardChg=getBoardChg(tag);
       return {name:tag,value:info.count,avgChg,avgScore,boardChg,
         stockDetails:info.stockDetails,
         itemStyle:{color:chgColor(boardChg!==null?boardChg:avgChg)}}

@@ -1313,7 +1313,8 @@ def assign_driving_concept(new_highs):
         for i, tag in enumerate(tags):
             score = _score_concept(tag, i, concept_codes, stock_chg)
             board_info = _get_board_info(tag, concept_codes, i)
-            scored_tags.append((tag, score, board_info))
+            orig_code = concept_codes[i] if i < len(concept_codes) else ''
+            scored_tags.append((tag, score, board_info, orig_code))
 
         # Sort by score descending
         scored_tags.sort(key=lambda x: x[1], reverse=True)
@@ -1322,16 +1323,19 @@ def assign_driving_concept(new_highs):
         tags = [t[0] for t in scored_tags[:5]]
         s['concept'] = '/'.join(tags)
 
+        # Reorder concept_codes to match new tag order
+        s['_concept_codes'] = [t[3] for t in scored_tags[:5]]
+
         # Store board change_pct for each kept concept (for frontend treemap)
         # Format: "chg1/chg2/chg3..." aligned with concept tags
         board_chgs = []
-        for tag_name, _sc, binfo in scored_tags[:5]:
+        for tag_name, _sc, binfo, _code in scored_tags[:5]:
             board_chgs.append(str(round(binfo[1], 2)) if binfo else '')
         s['concept_board_chg'] = '/'.join(board_chgs)
 
         # Driving concept = highest scoring tag
         if scored_tags:
-            best_tag, best_score, best_board_info = scored_tags[0]
+            best_tag, best_score, best_board_info, _best_code = scored_tags[0]
             if best_board_info:
                 _, _, board_name = best_board_info
                 rank = best_board_info[0]
@@ -1980,12 +1984,17 @@ def main():
     new_highs, board_ranks = assign_driving_concept(new_highs)
 
     # Save board rankings for frontend treemap
+    # Keyed by BOTH board name AND board code for flexible lookup
     board_ranks_file = os.path.join(os.path.dirname(__file__), 'board_ranks.json')
-    board_ranks_output = {name: round(info['change_pct'], 2)
-                          for name, info in board_ranks.items()}
+    board_ranks_output = {}
+    for name, info in board_ranks.items():
+        chg = round(info['change_pct'], 2)
+        board_ranks_output[name] = chg
+        if info.get('code'):
+            board_ranks_output[info['code']] = chg
     with open(board_ranks_file, 'w') as f:
         json.dump(board_ranks_output, f, ensure_ascii=False, separators=(',', ':'))
-    print(f"  Board rankings saved: {len(board_ranks_output)} boards")
+    print(f"  Board rankings saved: {len(board_ranks)} boards ({len(board_ranks_output)} keys incl. codes)")
 
     # Step 11: Fetch popularity rankings
     new_highs = fetch_popularity(new_highs)
@@ -2002,8 +2011,17 @@ def main():
               f"回落:{s.get('pullback_pct',0):5.2f}% | 连续:{s.get('consecutive_new_high_days',0)}天 | "
               f"强度:{s.get('strength_score',0):5.1f}")
 
-    # Save results (strip internal fields prefixed with _)
-    output = [{k: v for k, v in s.items() if not k.startswith('_')} for s in new_highs]
+    # Save results (strip internal fields prefixed with _, except expose concept_codes)
+    output = []
+    for s in new_highs:
+        row = {k: v for k, v in s.items() if not k.startswith('_')}
+        # Expose concept_codes as slash-separated string aligned with concept
+        if s.get('_concept_codes'):
+            codes = s['_concept_codes']
+            # Trim to same length as concept tags (top 5 after scoring)
+            n_tags = len((s.get('concept', '') or '').split('/'))
+            row['concept_codes'] = '/'.join(codes[:n_tags])
+        output.append(row)
     with open(RESULT_FILE, 'w') as f:
         json.dump(output, f, ensure_ascii=False, indent=2)
     print(f"\nResults saved to {RESULT_FILE}")

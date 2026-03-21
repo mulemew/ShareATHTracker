@@ -12,6 +12,8 @@ import os
 import re
 import time
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 import pandas as pd
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from easyquotation import helpers
@@ -22,6 +24,12 @@ CACHE_FILE = os.path.join(_DIR, 'historical_highs.json')
 RESULT_FILE = os.path.join(_DIR, 'new_high_stocks.json')
 MAX_WORKERS = 30
 TIMEOUT = 8
+
+# Increase default connection pool size to avoid "Connection pool is full" warnings
+_adapter = HTTPAdapter(pool_connections=50, pool_maxsize=50)
+requests_session = requests.Session()
+requests_session.mount('https://', _adapter)
+requests_session.mount('http://', _adapter)
 
 # --- Module-level cache for stock code updates ---
 _last_code_update_date = None
@@ -85,7 +93,7 @@ def fetch_monthly_kline(prefix, code, retries=2):
     url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},month,,,800,qfq'
     for attempt in range(retries):
         try:
-            r = requests.get(url, timeout=TIMEOUT)
+            r = requests_session.get(url, timeout=TIMEOUT)
             data = json.loads(r.text)
             stock_data = (data.get('data') or {}).get(symbol, {})
             klines = stock_data.get('qfqmonth') or stock_data.get('month')
@@ -207,7 +215,7 @@ def fetch_daily_kline(prefix, code, days=60):
     symbol = f'{prefix}{code}'
     url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},day,,,{days},qfq'
     try:
-        r = requests.get(url, timeout=TIMEOUT)
+        r = requests_session.get(url, timeout=TIMEOUT)
         data = json.loads(r.text)
         stock_data = (data.get('data') or {}).get(symbol, {})
         klines = stock_data.get('qfqday') or stock_data.get('day')
@@ -426,7 +434,7 @@ def _fetch_hfq_monthly(prefix, code):
     symbol = f'{prefix}{code}'
     url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},month,,,800,hfq'
     try:
-        r = requests.get(url, timeout=TIMEOUT)
+        r = requests_session.get(url, timeout=TIMEOUT)
         data = json.loads(r.text)
         stock_data = (data.get('data') or {}).get(symbol, {})
         klines = stock_data.get('hfqmonth') or stock_data.get('month')
@@ -850,7 +858,7 @@ def fetch_stock_concepts(code):
         'Referer': 'https://stockpage.10jqka.com.cn/',
     }
     try:
-        r = requests.get(url, timeout=TIMEOUT, headers=ths_headers)
+        r = requests_session.get(url, timeout=TIMEOUT, headers=ths_headers)
         txt = r.text
         # Strip JSONP wrapper: quotebridge_v2_stockblock_hs_XXXXXX_last({...})
         start = txt.index('(') + 1
@@ -963,7 +971,7 @@ def fetch_free_float_turnover(new_highs):
             '&source=HSF10&client=PC'
         )
         try:
-            r = requests.get(equity_url, timeout=TIMEOUT, headers=headers)
+            r = requests_session.get(equity_url, timeout=TIMEOUT, headers=headers)
             eq_data = r.json()
             if not eq_data.get('success') or not eq_data.get('result', {}).get('data'):
                 return code, None
@@ -986,7 +994,7 @@ def fetch_free_float_turnover(new_highs):
         )
         major_shares = 0
         try:
-            r = requests.get(holder_url, timeout=TIMEOUT, headers=headers)
+            r = requests_session.get(holder_url, timeout=TIMEOUT, headers=headers)
             h_data = r.json()
             if h_data.get('success') and h_data.get('result', {}).get('data'):
                 for holder in h_data['result']['data']:
@@ -1100,7 +1108,7 @@ def fetch_stock_announcements(new_highs, days=14):
         }, separators=(',', ':'))
         url = f'https://search-api-web.eastmoney.com/search/jsonp?cb=x&param={urllib.parse.quote(param)}'
         try:
-            r = requests.get(url, timeout=TIMEOUT,
+            r = requests_session.get(url, timeout=TIMEOUT,
                              headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
             txt = r.text
             if txt.startswith('x(') and txt.endswith(')'):
@@ -1129,7 +1137,7 @@ def fetch_stock_announcements(new_highs, days=14):
         )
         announcements = []
         try:
-            r = requests.get(ann_url, timeout=TIMEOUT,
+            r = requests_session.get(ann_url, timeout=TIMEOUT,
                              headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
             data = r.json()
             items = (data.get('data') or {}).get('list', [])
@@ -1209,7 +1217,7 @@ def fetch_concept_board_rankings():
                f'?fields=f2,f3,f12,f14&pn={pn}&pz={page_size}'
                f'&fid=f3&po=1&fs=m:90+t:3')
         try:
-            r = requests.get(url, timeout=15)
+            r = requests_session.get(url, timeout=15)
             data = r.json()
             items = (data.get('data') or {}).get('diff', [])
             if isinstance(items, dict):
@@ -1266,7 +1274,7 @@ def fetch_ths_concept_heat():
 
     # --- Fetch today's heat data ---
     try:
-        r = requests.get(base_url, timeout=15, headers=headers)
+        r = requests_session.get(base_url, timeout=15, headers=headers)
         data = r.json()
         boards = data.get('data', [])
         if not boards:
@@ -1314,7 +1322,7 @@ def fetch_ths_concept_heat():
             continue
         date_str = day_cursor.strftime('%Y%m%d')
         try:
-            r = requests.get(f'{base_url}&date={date_str}', timeout=10, headers=headers)
+            r = requests_session.get(f'{base_url}&date={date_str}', timeout=10, headers=headers)
             data = r.json()
             boards = data.get('data', [])
             if boards:
@@ -1559,7 +1567,7 @@ def _fetch_eastmoney_popularity():
             'appId': 'appId01', 'pageNo': 1, 'pageSize': 100,
             'globalId': '786e4c21-70dc-435a-93bb-38'
         }
-        r = requests.post(url, json=payload, timeout=TIMEOUT)
+        r = requests_session.post(url, json=payload, timeout=TIMEOUT)
         data = r.json().get('data', [])
         for item in data:
             sc = item.get('sc', '')  # e.g. "SH600396" or "SZ000815"
@@ -1585,7 +1593,7 @@ def _fetch_em_stock_rank(prefix, code):
             'globalId': '786e4c21-70dc-435a-93bb-38',
             'srcSecurityCode': sc
         }
-        r = requests.post(url, json=payload, timeout=TIMEOUT)
+        r = requests_session.post(url, json=payload, timeout=TIMEOUT)
         data = r.json().get('data', [])
         if not data:
             return {}
@@ -1613,7 +1621,7 @@ def _fetch_ths_stock_rank(code, today_str, yesterday_str, yesterday_rank_cached=
     try:
         url = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
                f'?con=index&act=getIndexData&stockCode={code}&date={today_str}')
-        r = requests.get(url, headers=headers, timeout=TIMEOUT)
+        r = requests_session.get(url, headers=headers, timeout=TIMEOUT)
         data = r.json().get('data', {})
         info = data.get('stockInfo', {})
         today_rank = int(info.get('hotRank', 0))
@@ -1645,7 +1653,7 @@ def _fetch_ths_stock_rank(code, today_str, yesterday_str, yesterday_rank_cached=
             try:
                 url2 = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
                         f'?con=index&act=getIndexData&stockCode={code}&date={yesterday_str}')
-                r2 = requests.get(url2, headers=headers, timeout=TIMEOUT)
+                r2 = requests_session.get(url2, headers=headers, timeout=TIMEOUT)
                 info2 = (r2.json().get('data') or {}).get('stockInfo', {})
                 yesterday_rank = int(info2.get('hotRank', 0))
                 if yesterday_rank > 0:
@@ -1805,7 +1813,7 @@ def fetch_ths_industry_ranking():
     def _fetch_one(code):
         try:
             url = f'https://d.10jqka.com.cn/v4/time/bk_{code}/last.js'
-            r = requests.get(url, headers=ths_headers, timeout=10)
+            r = requests_session.get(url, headers=ths_headers, timeout=10)
             m = re.search(r'\((\{.*)\)', r.text)
             if m:
                 data = json.loads(m.group(1))
@@ -1866,7 +1874,7 @@ def fetch_market_sentiment():
     # 1. Limit-up pool (涨停) — THS primary, Eastmoney fallback
     try:
         url = 'https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool/?page=1&limit=500&filter=HS'
-        r = requests.get(url, timeout=TIMEOUT, headers=ths_headers)
+        r = requests_session.get(url, timeout=TIMEOUT, headers=ths_headers)
         data = r.json()
         items = (data.get('data') or {}).get('info', [])
         if items:
@@ -1881,7 +1889,7 @@ def fetch_market_sentiment():
         print(f"  [THS] 涨停池失败: {e}, 尝试东方财富...")
         try:
             url = f'https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={today_str}'
-            r = requests.get(url, timeout=TIMEOUT, headers=em_headers)
+            r = requests_session.get(url, timeout=TIMEOUT, headers=em_headers)
             pool = (r.json().get('data') or {}).get('pool', [])
             sentiment['limit_up'] = len(pool)
             consecutive = [s for s in pool if s.get('zbc', 0) >= 2]
@@ -1893,7 +1901,7 @@ def fetch_market_sentiment():
     # 2. Limit-down pool (跌停) — THS primary, Eastmoney fallback
     try:
         url = 'https://data.10jqka.com.cn/dataapi/limit_up/lower_limit_pool/?page=1&limit=500&filter=HS'
-        r = requests.get(url, timeout=TIMEOUT, headers=ths_headers)
+        r = requests_session.get(url, timeout=TIMEOUT, headers=ths_headers)
         data = r.json()
         items = (data.get('data') or {}).get('info', [])
         if items is not None:
@@ -1905,7 +1913,7 @@ def fetch_market_sentiment():
         print(f"  [THS] 跌停池失败: {e}, 尝试东方财富...")
         try:
             url = f'https://push2ex.eastmoney.com/getTopicDTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fund:asc&date={today_str}'
-            r = requests.get(url, timeout=TIMEOUT, headers=em_headers)
+            r = requests_session.get(url, timeout=TIMEOUT, headers=em_headers)
             pool = (r.json().get('data') or {}).get('pool', [])
             sentiment['limit_down'] = len(pool)
             print(f"  [EM fallback] 跌停池: {len(pool)}只")
@@ -1915,7 +1923,7 @@ def fetch_market_sentiment():
     # 3. Broken limit-up pool (炸板) — THS primary, Eastmoney fallback
     try:
         url = 'https://data.10jqka.com.cn/dataapi/limit_up/open_limit_pool/?page=1&limit=500&filter=HS'
-        r = requests.get(url, timeout=TIMEOUT, headers=ths_headers)
+        r = requests_session.get(url, timeout=TIMEOUT, headers=ths_headers)
         data = r.json()
         items = (data.get('data') or {}).get('info', [])
         if items is not None:
@@ -1927,7 +1935,7 @@ def fetch_market_sentiment():
         print(f"  [THS] 炸板池失败: {e}, 尝试东方财富...")
         try:
             url = f'https://push2ex.eastmoney.com/getTopicZBPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={today_str}'
-            r = requests.get(url, timeout=TIMEOUT, headers=em_headers)
+            r = requests_session.get(url, timeout=TIMEOUT, headers=em_headers)
             pool = (r.json().get('data') or {}).get('pool', [])
             sentiment['broken_limit_up'] = len(pool)
             print(f"  [EM fallback] 炸板池: {len(pool)}只")
@@ -1946,15 +1954,15 @@ def fetch_market_sentiment():
                     '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f3')
 
         # Total count
-        r = requests.get(base_url, timeout=TIMEOUT, headers=em_headers)
+        r = requests_session.get(base_url, timeout=TIMEOUT, headers=em_headers)
         total = (r.json().get('data') or {}).get('total', 0)
 
         # Advance count (f3 > 0)
-        r = requests.get(base_url + '&filter=(f3>0)', timeout=TIMEOUT, headers=em_headers)
+        r = requests_session.get(base_url + '&filter=(f3>0)', timeout=TIMEOUT, headers=em_headers)
         advance = (r.json().get('data') or {}).get('total', 0)
 
         # Decline count (f3 < 0)
-        r = requests.get(base_url + '&filter=(f3<0)', timeout=TIMEOUT, headers=em_headers)
+        r = requests_session.get(base_url + '&filter=(f3<0)', timeout=TIMEOUT, headers=em_headers)
         decline = (r.json().get('data') or {}).get('total', 0)
 
         sentiment['advance'] = advance
@@ -1973,7 +1981,7 @@ def fetch_market_sentiment():
     # 5. Top heat theme from THS block_top
     try:
         ths_heat_url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
-        r = requests.get(ths_heat_url, timeout=10, headers=ths_headers)
+        r = requests_session.get(ths_heat_url, timeout=10, headers=ths_headers)
         heat_boards = r.json().get('data', [])
         if heat_boards:
             top = heat_boards[0]
@@ -1991,7 +1999,7 @@ def fetch_market_sentiment():
     #    Market hottest industry: deferred to assign_driving_concept (from ATH stocks' THS board data)
     try:
         ths_heat_url2 = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
-        r = requests.get(ths_heat_url2, timeout=10, headers=ths_headers)
+        r = requests_session.get(ths_heat_url2, timeout=10, headers=ths_headers)
         heat_boards = r.json().get('data', [])
         if heat_boards:
             # Filter to concept boards only (885/886), exclude industry (881/884)

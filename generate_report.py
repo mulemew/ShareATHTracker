@@ -12,6 +12,7 @@ from datetime import datetime, timezone, timedelta
 TEMPLATE_FILE = os.path.join(os.path.dirname(__file__), 'output_report.html')
 DATA_FILE = os.path.join(os.path.dirname(__file__), 'new_high_stocks.json')
 SENTIMENT_FILE = os.path.join(os.path.dirname(__file__), 'market_sentiment.json')
+BOARD_RANKS_FILE = os.path.join(os.path.dirname(__file__), 'board_ranks.json')
 OUTPUT_FILE = os.path.join(os.path.dirname(__file__), 'index.html')
 
 
@@ -56,6 +57,22 @@ def main():
     html = re.sub(
         r'const SENTIMENT=\{.*?\};',
         lambda m: sentiment_replacement,
+        html,
+        count=1,
+        flags=re.DOTALL,
+    )
+
+    # 1c. Replace BOARD_RANKS object (concept board rankings for treemap)
+    board_ranks = {}
+    if os.path.exists(BOARD_RANKS_FILE):
+        with open(BOARD_RANKS_FILE, 'r', encoding='utf-8') as f:
+            board_ranks = json.load(f)
+    board_ranks_json = json.dumps(board_ranks, ensure_ascii=False, separators=(',', ':'))
+    board_ranks_json = board_ranks_json.replace('</', '<\\/')
+    board_ranks_replacement = f'const BOARD_RANKS={board_ranks_json};'
+    html = re.sub(
+        r'const BOARD_RANKS=\{.*?\};',
+        lambda m: board_ranks_replacement,
         html,
         count=1,
         flags=re.DOTALL,

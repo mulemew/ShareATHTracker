@@ -1367,7 +1367,9 @@ def assign_driving_concept(new_highs):
           f"board_chg matched: {board_matched}, unmatched: {board_unmatched})")
     if unmatched_samples:
         print(f"  Sample unmatched concept names: {', '.join(list(unmatched_samples)[:10])}")
-    return new_highs
+
+    # Return board_ranks_by_name for frontend treemap direct lookup
+    return new_highs, board_ranks_by_name
 
 
 # --- Step 11: Fetch popularity rankings from Eastmoney & THS ---
@@ -1975,7 +1977,15 @@ def main():
             s['recent_announcements'] = announcements_map[code].get('recent_announcements', [])
 
     # Assign driving concept (depends on concepts being available)
-    new_highs = assign_driving_concept(new_highs)
+    new_highs, board_ranks = assign_driving_concept(new_highs)
+
+    # Save board rankings for frontend treemap
+    board_ranks_file = os.path.join(os.path.dirname(__file__), 'board_ranks.json')
+    board_ranks_output = {name: round(info['change_pct'], 2)
+                          for name, info in board_ranks.items()}
+    with open(board_ranks_file, 'w') as f:
+        json.dump(board_ranks_output, f, ensure_ascii=False, separators=(',', ':'))
+    print(f"  Board rankings saved: {len(board_ranks_output)} boards")
 
     # Step 11: Fetch popularity rankings
     new_highs = fetch_popularity(new_highs)

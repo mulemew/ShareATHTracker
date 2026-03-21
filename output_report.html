@@ -209,6 +209,9 @@ const DATA=[{"code":"688295","prefix":"sh","name":"中复神鹰","board":"科创
 // ===== SENTIMENT =====
 const SENTIMENT={};
 
+// ===== BOARD RANKINGS (concept board name → change_pct) =====
+const BOARD_RANKS={};
+
 // ===== UTILITIES =====
 const C={cyan:'#00fff2',mag:'#ff00ff',purple:'#7b2ff7',pink:'#ff6bda',gold:'#ffd700',green:'#00cc66',red:'#ff4444',bg:'#0a0a1a',bg2:'#0f0f2a',bg3:'#141438',text:'#e0e0ff',text2:'#8888aa'};
 const fmt=(v,d=2)=>typeof v==='number'?v.toFixed(d):v||'-';
@@ -273,19 +276,13 @@ function renderTreemap(){
   const conceptMap={};
   DATA.forEach(d=>{
     if(!d.concept)return;
-    const tags=d.concept.split('/');
-    const boardChgs=(d.concept_board_chg||'').split('/');
-    tags.forEach((tag,i)=>{
+    d.concept.split('/').forEach(tag=>{
       tag=tag.trim();if(!tag)return;
-      if(!conceptMap[tag])conceptMap[tag]={count:0,stockDetails:[],totalChg:0,totalScore:0,boardChg:null};
+      if(!conceptMap[tag])conceptMap[tag]={count:0,stockDetails:[],totalChg:0,totalScore:0};
       conceptMap[tag].count++;
       conceptMap[tag].stockDetails.push({name:d.name,chg:d.change_pct,score:d.strength_score});
       conceptMap[tag].totalChg+=d.change_pct;
       conceptMap[tag].totalScore+=d.strength_score;
-      // Store board's own change_pct (first seen wins, all should be same)
-      if(conceptMap[tag].boardChg===null&&boardChgs[i]&&boardChgs[i]!==''){
-        conceptMap[tag].boardChg=parseFloat(boardChgs[i]);
-      }
     });
   });
   function chgColor(avg){
@@ -297,7 +294,8 @@ function renderTreemap(){
     .map(([tag,info])=>{
       const avgChg=+(info.totalChg/info.count).toFixed(2);
       const avgScore=+(info.totalScore/info.count).toFixed(1);
-      const boardChg=info.boardChg;
+      // Look up board's own change_pct directly from BOARD_RANKS
+      const boardChg=(tag in BOARD_RANKS)?BOARD_RANKS[tag]:null;
       return {name:tag,value:info.count,avgChg,avgScore,boardChg,
         stockDetails:info.stockDetails,
         itemStyle:{color:chgColor(boardChg!==null?boardChg:avgChg)}}

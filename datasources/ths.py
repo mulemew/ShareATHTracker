@@ -230,6 +230,8 @@ def fetch_stock_rank(code, today_str, yesterday_str, yesterday_rank_cached=None)
                f'?con=index&act=getIndexData&stockCode={code}&date={today_str}')
         r = session.get(url, headers=THS_HOT_HEADERS, timeout=TIMEOUT)
         data = r.json().get('data', {})
+        if not isinstance(data, dict):
+            return result
         info = data.get('stockInfo', {})
         today_rank = int(info.get('hotRank', 0))
         result['ths_rank'] = today_rank
@@ -262,7 +264,10 @@ def fetch_stock_rank(code, today_str, yesterday_str, yesterday_rank_cached=None)
                 url2 = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
                         f'?con=index&act=getIndexData&stockCode={code}&date={yesterday_str}')
                 r2 = session.get(url2, headers=THS_HOT_HEADERS, timeout=TIMEOUT)
-                info2 = (r2.json().get('data') or {}).get('stockInfo', {})
+                info2 = (r2.json().get('data') or {})
+                if not isinstance(info2, dict):
+                    info2 = {}
+                info2 = info2.get('stockInfo', {})
                 yesterday_rank = int(info2.get('hotRank', 0))
                 if yesterday_rank > 0:
                     result['ths_rank_change'] = yesterday_rank - today_rank

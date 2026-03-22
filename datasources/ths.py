@@ -409,6 +409,9 @@ def fetch_limit_up_pool(date_str=None):
 
     Args:
         date_str: 可选，历史日期 YYYYMMDD 格式。为 None 时获取当日数据。
+    Raises:
+        ConnectionError / requests exceptions: 网络不通
+        ValueError: 网络通但接口返回空数据
     """
     url = 'https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool/?page=1&limit=500&filter=HS'
     if date_str:
@@ -417,7 +420,8 @@ def fetch_limit_up_pool(date_str=None):
     data = r.json()
     items = (data.get('data') or {}).get('info', [])
     if not items:
-        raise ValueError(f"THS limit-up pool returned empty (date={date_str or 'today'})")
+        label = date_str or 'today'
+        raise ValueError(f"THS涨停池接口返回空 (date={label}, HTTP {r.status_code}) — 非交易时段属正常现象")
     consecutive = [s for s in items if s.get('high_days', '首板') != '首板']
     label = f"date={date_str}" if date_str else "today"
     print(f"  [THS] 涨停池 ({label}): {len(items)}只, 连板: {len(consecutive)}只")

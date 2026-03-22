@@ -539,10 +539,13 @@ def fetch_sentiment_for_date(date_str):
     url = (f'https://push2ex.eastmoney.com/getTopicZTPool'
            f'?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={date_str}')
     r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
-    zt_pool = (r.json().get('data') or {}).get('pool', [])
+    resp = r.json()
+    zt_pool = (resp.get('data') or {}).get('pool', [])
 
     limit_up = len(zt_pool)
     if limit_up == 0:
+        if resp.get('data') is None:
+            logger.info(f"[EM] 涨停池历史查询返回空 (date={date_str}, rc={resp.get('rc')}) — 非交易时段属正常现象")
         return None
 
     consecutive_limit_up = len([s for s in zt_pool if s.get('zbc', 0) >= 2])

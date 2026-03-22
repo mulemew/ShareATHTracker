@@ -10,6 +10,7 @@ fetch_data.py 只通过此模块访问数据，不直接调用任何具体数据
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
+from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from datasources import (
     MAX_WORKERS, logger, session, TIMEOUT, datasource,
@@ -51,8 +52,10 @@ def check_datasource_health():
         health['eastmoney'] = True
         logger.info(f"[health] 东方财富 OK, 最近交易日={last_trade_date}, "
                      f"今日{'是' if is_trading else '非'}交易日")
+    except (RequestsConnectionError, ConnectionError, OSError) as e:
+        logger.warning(f"[health] 东方财富网络不通 (push2his): {type(e).__name__}: {e}")
     except Exception as e:
-        logger.warning(f"[health] 东方财富不可达: {e}")
+        logger.warning(f"[health] 东方财富接口异常: {type(e).__name__}: {e}")
 
     # 2. 腾讯 — 快速拉取上证指数日K验证
     try:
@@ -74,18 +77,26 @@ def check_datasource_health():
         count, _ = ths.fetch_limit_up_pool()
         health['ths'] = True
         logger.info(f"[health] 同花顺 OK, 涨停数={count}")
-    except Exception:
-        # 今日数据为空，尝试用最近交易日探测连通性
+    except ValueError as ve:
+        # 网络通但数据为空 — 尝试历史日期探测
+        logger.info(f"[health] 同花顺今日数据为空 (接口可达): {ve}")
         probe_date = last_trade_date.replace('-', '') if last_trade_date else ''
         if probe_date:
             try:
                 count, _ = ths.fetch_limit_up_pool(probe_date)
                 health['ths'] = True
                 logger.info(f"[health] 同花顺 OK (历史探测 {probe_date}), 涨停数={count}")
+            except ValueError as ve2:
+                # 历史查询也返回空 — 非交易时段接口不提供历史数据
+                health['ths'] = True  # 网络可达，只是非交易时段无数据
+                logger.info(f"[health] 同花顺网络可达但非交易时段无数据: {ve2}")
             except Exception as e2:
-                logger.warning(f"[health] 同花顺不可达: {e2}")
+                logger.warning(f"[health] 同花顺历史探测网络不通: {e2}")
         else:
-            logger.warning("[health] 同花顺不可达: 今日数据为空且无历史日期可探测")
+            logger.warning("[health] 同花顺数据为空且无历史日期可探测")
+    except Exception as e:
+        # 网络不通 (ConnectionError, Timeout 等)
+        logger.warning(f"[health] 同花顺网络不通: {type(e).__name__}: {e}")
 
     # 周末快速判断 (EM 不可达时的后备)
     if not health['eastmoney']:

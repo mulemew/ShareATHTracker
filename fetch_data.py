@@ -842,9 +842,11 @@ def ensure_sentiment_history():
             history = []
 
     if not _initialized:
-        # 回补依赖东方财富接口，EM 不可达时跳过回补（下次再试）
-        if _last_health and not _last_health.get('eastmoney', False):
-            logger.info("[backfill] 东方财富不可达，跳过情绪历史回补")
+        # 回补需要 THS 或 EM 至少一个可达
+        ths_ok = _last_health.get('ths', False) if _last_health else False
+        em_ok = _last_health.get('eastmoney', False) if _last_health else False
+        if not ths_ok and not em_ok:
+            logger.info("[backfill] 同花顺和东方财富均不可达，跳过情绪历史回补")
         else:
             existing_dates = {e['date'] for e in history}
             backfill_count = 0

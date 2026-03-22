@@ -404,41 +404,99 @@ def fetch_industry_ranking():
 
 # --- Limit-up/down/broken pools (for sentiment) ---
 
-def fetch_limit_up_pool():
-    """Fetch THS limit-up pool. Returns (count, consecutive_count) or raises on failure."""
+def fetch_limit_up_pool(date_str=None):
+    """Fetch THS limit-up pool. Returns (count, consecutive_count) or raises on failure.
+
+    Args:
+        date_str: 可选，历史日期 YYYYMMDD 格式。为 None 时获取当日数据。
+    """
     url = 'https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool/?page=1&limit=500&filter=HS'
+    if date_str:
+        url += f'&date={date_str}'
     r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
     data = r.json()
     items = (data.get('data') or {}).get('info', [])
     if not items:
-        raise ValueError("THS limit-up pool returned empty")
+        raise ValueError(f"THS limit-up pool returned empty (date={date_str or 'today'})")
     consecutive = [s for s in items if s.get('high_days', '首板') != '首板']
-    print(f"  [THS] 涨停池: {len(items)}只, 连板: {len(consecutive)}只")
+    label = f"date={date_str}" if date_str else "today"
+    print(f"  [THS] 涨停池 ({label}): {len(items)}只, 连板: {len(consecutive)}只")
     return len(items), len(consecutive)
 
 
-def fetch_limit_down_pool():
-    """Fetch THS limit-down pool. Returns count or raises on failure."""
+def fetch_limit_down_pool(date_str=None):
+    """Fetch THS limit-down pool. Returns count or raises on failure.
+
+    Args:
+        date_str: 可选，历史日期 YYYYMMDD 格式。为 None 时获取当日数据。
+    """
     url = 'https://data.10jqka.com.cn/dataapi/limit_up/lower_limit_pool/?page=1&limit=500&filter=HS'
+    if date_str:
+        url += f'&date={date_str}'
     r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
     data = r.json()
     items = (data.get('data') or {}).get('info', [])
     if items is None:
-        raise ValueError("THS limit-down pool returned None")
-    print(f"  [THS] 跌停池: {len(items)}只")
+        raise ValueError(f"THS limit-down pool returned None (date={date_str or 'today'})")
+    label = f"date={date_str}" if date_str else "today"
+    print(f"  [THS] 跌停池 ({label}): {len(items)}只")
     return len(items)
 
 
-def fetch_broken_pool():
-    """Fetch THS broken limit-up pool. Returns count or raises on failure."""
+def fetch_broken_pool(date_str=None):
+    """Fetch THS broken limit-up pool. Returns count or raises on failure.
+
+    Args:
+        date_str: 可选，历史日期 YYYYMMDD 格式。为 None 时获取当日数据。
+    """
     url = 'https://data.10jqka.com.cn/dataapi/limit_up/open_limit_pool/?page=1&limit=500&filter=HS'
+    if date_str:
+        url += f'&date={date_str}'
     r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
     data = r.json()
     items = (data.get('data') or {}).get('info', [])
     if items is None:
-        raise ValueError("THS broken pool returned None")
-    print(f"  [THS] 炸板池: {len(items)}只")
+        raise ValueError(f"THS broken pool returned None (date={date_str or 'today'})")
+    label = f"date={date_str}" if date_str else "today"
+    print(f"  [THS] 炸板池 ({label}): {len(items)}只")
     return len(items)
+
+
+def fetch_sentiment_for_date(date_str):
+    """获取指定历史日期的涨停/跌停/炸板数据 (THS源)。
+
+    Args:
+        date_str: 日期字符串，格式 YYYYMMDD
+    Returns:
+        dict with limit_up, limit_down, broken_limit_up, consecutive_limit_up
+        or None if the date has no data (non-trading day).
+    """
+    try:
+        limit_up, consecutive_limit_up = fetch_limit_up_pool(date_str)
+    except Exception:
+        return None
+
+    if limit_up == 0:
+        return None
+
+    limit_down = 0
+    try:
+        limit_down = fetch_limit_down_pool(date_str)
+    except Exception:
+        pass
+
+    broken_limit_up = 0
+    try:
+        broken_limit_up = fetch_broken_pool(date_str)
+    except Exception:
+        pass
+
+    return {
+        'limit_up': limit_up,
+        'limit_down': limit_down,
+        'broken_limit_up': broken_limit_up,
+        'consecutive_limit_up': consecutive_limit_up,
+    }
 
 
 def fetch_top_heat_theme():

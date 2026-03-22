@@ -79,23 +79,48 @@ def check_datasource_health():
         if weekday >= 5:
             is_trading = False
             logger.info("[health] EM不可达但今天是周末，判定非交易日")
-        elif health['tencent']:
-            try:
-                ref = tencent.fetch_daily_kline('sh', '000001', days=1)
-                if ref and len(ref) > 0:
-                    last_trade_date = ref[-1][0]
-                    is_trading = (last_trade_date == today_str)
-                    logger.info(f"[health] 用腾讯判断交易日: 最近K线={last_trade_date}, "
-                                 f"今日{'是' if is_trading else '非'}交易日")
-                else:
-                    is_trading = True
-                    logger.warning("[health] 腾讯返回空K线，保守假定交易日")
-            except Exception:
-                is_trading = True
-                logger.warning("[health] 腾讯交易日判断失败，保守假定交易日")
         else:
-            is_trading = True
-            logger.warning("[health] EM+腾讯均不可达且非周末，保守假定交易日")
+            # 工作日: 依次尝试腾讯 → 新浪判断交易日
+            determined = False
+
+            # 尝试腾讯
+            if health['tencent']:
+                try:
+                    ref = tencent.fetch_daily_kline('sh', '000001', days=1)
+                    if ref and len(ref) > 0:
+                        last_trade_date = ref[-1][0]
+                        is_trading = (last_trade_date == today_str)
+                        determined = True
+                        logger.info(f"[health] 用腾讯判断交易日: 最近K线={last_trade_date}, "
+                                     f"今日{'是' if is_trading else '非'}交易日")
+                except Exception:
+                    logger.warning("[health] 腾讯交易日判断失败")
+
+            # 尝试新浪 (腾讯也失败时)
+            if not determined:
+                try:
+                    sina_url = 'http://hq.sinajs.cn/list=sh000001'
+                    sina_headers = {'Referer': 'http://finance.sina.com.cn',
+                                    'User-Agent': 'Mozilla/5.0'}
+                    r = session.get(sina_url, timeout=TIMEOUT, headers=sina_headers)
+                    r.encoding = 'gbk'
+                    text = r.text.strip()
+                    if '="' in text:
+                        fields = text.split('="')[1].rstrip('";').split(',')
+                        if len(fields) >= 31:
+                            sina_date = fields[30]  # 日期字段 YYYY-MM-DD
+                            is_trading = (sina_date == today_str)
+                            if not last_trade_date:
+                                last_trade_date = sina_date
+                            determined = True
+                            logger.info(f"[health] 新浪判断交易日: 最近日期={sina_date}, "
+                                         f"今日{'是' if is_trading else '非'}交易日")
+                except Exception as e:
+                    logger.warning(f"[health] 新浪交易日判断也失败: {e}")
+
+            if not determined:
+                is_trading = True
+                logger.warning("[health] EM+腾讯+新浪均不可达且非周末，保守假定交易日")
 
     # 更新全局健康状态，供 @datasource 装饰器使用
     set_source_health(health)
@@ -619,7 +644,7 @@ def fetch_market_sentiment_data():
 
 
 def fetch_sentiment_for_date(date_str):
-    """获取指定日期的涨停/跌停/炸板数据（仅东方财富，用于历史回补）。
+    """获取指定日期的涨停/跌停/炸板数据（THS优先，EM备用）。
 
     Args:
         date_str: 日期字符串，格式 YYYYMMDD
@@ -627,6 +652,17 @@ def fetch_sentiment_for_date(date_str):
         dict with limit_up, limit_down, broken_limit_up, consecutive_limit_up
         or None if the date has no data (non-trading day).
     """
+    # --- 1. 优先使用同花顺 (独立 IP 空间，不受 EM 封禁影响) ---
+    ths_ok = get_source_health().get('ths', True)
+    if ths_ok:
+        try:
+            result = ths.fetch_sentiment_for_date(date_str)
+            if result and result.get('limit_up', 0) > 0:
+                return result
+        except Exception as e:
+            logger.debug(f"[sentiment] THS backfill for {date_str} failed: {e}")
+
+    # --- 2. 东方财富备用 ---
     try:
         zt_pool = []
         try:
@@ -663,5 +699,5 @@ def fetch_sentiment_for_date(date_str):
             'consecutive_limit_up': consecutive_limit_up,
         }
     except Exception as e:
-        logger.warning(f"fetch_sentiment_for_date({date_str}) failed: {e}")
+        logger.warning(f"fetch_sentiment_for_date({date_str}) failed on both THS and EM: {e}")
         return None

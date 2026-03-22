@@ -13,6 +13,9 @@ from datasources import MAX_WORKERS, logger, session, TIMEOUT
 from datasources import BATCH_TIMEOUT_LARGE, BATCH_TIMEOUT_MEDIUM, BATCH_TIMEOUT_SMALL, BATCH_TIMEOUT_MINI
 from datasources import tencent, ths, eastmoney, easyquotation_ds
 
+# 数据源健康状态 (每轮扫描由 check_datasource_health 更新)
+_source_health = {'eastmoney': False, 'tencent': False, 'ths': False}
+
 
 # =====================================================================
 #  数据源连通性检查
@@ -76,10 +79,28 @@ def check_datasource_health():
         if weekday >= 5:
             is_trading = False
             logger.info(f"[health] EM不可达但今天是周末，判定非交易日")
+        elif health['tencent']:
+            # 尝试用腾讯日K日期判断交易日
+            try:
+                ref = tencent.fetch_daily_kline('sh', '000001', days=1)
+                if ref and len(ref) > 0:
+                    last_trade_date = ref[-1][0]
+                    is_trading = (last_trade_date == today_str)
+                    logger.info(f"[health] 用腾讯判断交易日: 最近K线={last_trade_date}, 今日{'是' if is_trading else '非'}交易日")
+                else:
+                    is_trading = True
+                    logger.warning("[health] 腾讯返回空K线，保守假定交易日")
+            except Exception:
+                is_trading = True
+                logger.warning("[health] 腾讯交易日判断失败，保守假定交易日")
         else:
-            # EM 不可达且非周末 → 保守假定为交易日
+            # EM 和腾讯都不可达且非周末 → 保守假定为交易日
             is_trading = True
-            logger.warning("[health] EM不可达且非周末，保守假定交易日")
+            logger.warning("[health] EM+腾讯均不可达且非周末，保守假定交易日")
+
+    # 更新模块级健康状态，供 fallback 函数使用
+    global _source_health
+    _source_health = dict(health)
 
     total_ok = sum(health.values())
     logger.info(f"[health] 数据源检查完成: {total_ok}/3 可达, 交易日={is_trading}")
@@ -111,18 +132,20 @@ def clear_hfq_cache():
 
 
 def _fetch_monthly_kline_with_fallback(prefix, code):
-    """单只股票月K线: EM → Tencent"""
-    res = eastmoney.fetch_monthly_kline(prefix, code)
-    if res:
-        return res
+    """单只股票月K线: EM → Tencent (跳过已知不可达的数据源)"""
+    if _source_health.get('eastmoney', False):
+        res = eastmoney.fetch_monthly_kline(prefix, code)
+        if res:
+            return res
     return tencent.fetch_monthly_kline(prefix, code)
 
 
 def _fetch_daily_kline_with_fallback(prefix, code, days=60):
-    """单只股票日K线: EM → Tencent"""
-    res = eastmoney.fetch_daily_kline(prefix, code, days)
-    if res:
-        return res
+    """单只股票日K线: EM → Tencent (跳过已知不可达的数据源)"""
+    if _source_health.get('eastmoney', False):
+        res = eastmoney.fetch_daily_kline(prefix, code, days)
+        if res:
+            return res
     return tencent.fetch_daily_kline(prefix, code, days)
 
 
@@ -263,18 +286,20 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False):
 
 
 def gain_from_low_hfq(prefix, code):
-    """后复权计算距历史低点涨幅 (EM → Tencent)。"""
-    res = eastmoney.gain_from_low_hfq(prefix, code)
-    if res is not None:
-        return res
+    """后复权计算距历史低点涨幅 (EM → Tencent，跳过已知不可达)。"""
+    if _source_health.get('eastmoney', False):
+        res = eastmoney.gain_from_low_hfq(prefix, code)
+        if res is not None:
+            return res
     return tencent.gain_from_low_hfq(prefix, code)
 
 
 def ipo_price_hfq(prefix, code):
-    """后复权 IPO 价格 (EM → Tencent)。"""
-    res = eastmoney.ipo_price_hfq(prefix, code)
-    if res is not None:
-        return res
+    """后复权 IPO 价格 (EM → Tencent，跳过已知不可达)。"""
+    if _source_health.get('eastmoney', False):
+        res = eastmoney.ipo_price_hfq(prefix, code)
+        if res is not None:
+            return res
     return tencent.ipo_price_hfq(prefix, code)
 
 
@@ -549,42 +574,54 @@ def fetch_market_sentiment_data():
         sentiment['limit_up'] = count
         sentiment['consecutive_limit_up'] = consecutive
     except Exception as e:
-        print(f"  [THS] 涨停池失败: {e}, 尝试东方财富...")
-        try:
-            count, consecutive = eastmoney.fetch_limit_up_pool_fallback(today_str)
-            sentiment['limit_up'] = count
-            sentiment['consecutive_limit_up'] = consecutive
-        except Exception as e2:
-            print(f"  [WARN] 涨停池获取全部失败: {e2}")
+        if _source_health.get('eastmoney', False):
+            print(f"  [THS] 涨停池失败: {e}, 尝试东方财富...")
+            try:
+                count, consecutive = eastmoney.fetch_limit_up_pool_fallback(today_str)
+                sentiment['limit_up'] = count
+                sentiment['consecutive_limit_up'] = consecutive
+            except Exception as e2:
+                print(f"  [WARN] 涨停池获取全部失败: {e2}")
+        else:
+            print(f"  [WARN] 涨停池获取失败 (THS: {e}, EM不可达)")
 
     # 2. 跌停池 — THS primary, EM fallback
     try:
         sentiment['limit_down'] = ths.fetch_limit_down_pool()
     except Exception as e:
-        print(f"  [THS] 跌停池失败: {e}, 尝试东方财富...")
-        try:
-            sentiment['limit_down'] = eastmoney.fetch_limit_down_pool_fallback(today_str)
-        except Exception as e2:
-            print(f"  [WARN] 跌停池获取全部失败: {e2}")
+        if _source_health.get('eastmoney', False):
+            print(f"  [THS] 跌停池失败: {e}, 尝试东方财富...")
+            try:
+                sentiment['limit_down'] = eastmoney.fetch_limit_down_pool_fallback(today_str)
+            except Exception as e2:
+                print(f"  [WARN] 跌停池获取全部失败: {e2}")
+        else:
+            print(f"  [WARN] 跌停池获取失败 (THS: {e}, EM不可达)")
 
     # 3. 炸板池 — THS primary, EM fallback
     try:
         sentiment['broken_limit_up'] = ths.fetch_broken_pool()
     except Exception as e:
-        print(f"  [THS] 炸板池失败: {e}, 尝试东方财富...")
-        try:
-            sentiment['broken_limit_up'] = eastmoney.fetch_broken_pool_fallback(today_str)
-        except Exception as e2:
-            print(f"  [WARN] 炸板池获取全部失败: {e2}")
+        if _source_health.get('eastmoney', False):
+            print(f"  [THS] 炸板池失败: {e}, 尝试东方财富...")
+            try:
+                sentiment['broken_limit_up'] = eastmoney.fetch_broken_pool_fallback(today_str)
+            except Exception as e2:
+                print(f"  [WARN] 炸板池获取全部失败: {e2}")
+        else:
+            print(f"  [WARN] 炸板池获取失败 (THS: {e}, EM不可达)")
 
     # 4. 涨跌家数 (EM only)
-    try:
-        advance, decline, flat = eastmoney.fetch_advance_decline()
-        sentiment['advance'] = advance
-        sentiment['decline'] = decline
-        sentiment['flat'] = flat
-    except Exception as e:
-        print(f"  [WARN] Failed to fetch advance/decline counts: {e}")
+    if _source_health.get('eastmoney', False):
+        try:
+            advance, decline, flat = eastmoney.fetch_advance_decline()
+            sentiment['advance'] = advance
+            sentiment['decline'] = decline
+            sentiment['flat'] = flat
+        except Exception as e:
+            print(f"  [WARN] Failed to fetch advance/decline counts: {e}")
+    else:
+        print("  [INFO] 涨跌家数跳过 (EM不可达)")
 
     # 5. 最热题材 (THS)
     heat_info = ths.fetch_top_heat_theme()

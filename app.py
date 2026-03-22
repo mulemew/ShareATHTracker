@@ -73,7 +73,7 @@ _trading_day_cache = {"date": "", "is_trading": False}
 
 
 def _is_trading_day() -> bool:
-    """Check if today is an A-share trading day using Eastmoney index data.
+    """Check if today is an A-share trading day using Eastmoney/Tencent index data.
     Result is cached per calendar day to avoid repeated API calls."""
     today_str = _now_cst().strftime("%Y-%m-%d")
     if _trading_day_cache["date"] == today_str:
@@ -84,6 +84,9 @@ def _is_trading_day() -> bool:
         _trading_day_cache.update({"date": today_str, "is_trading": False})
         return False
 
+    is_trading = None
+
+    # Try Eastmoney first
     try:
         url = ("https://push2his.eastmoney.com/api/qt/stock/kline/get"
                "?secid=1.000001&fields1=f1&fields2=f51&klt=101&fqt=0"
@@ -92,7 +95,26 @@ def _is_trading_day() -> bool:
         last_trade_date = r.json()["data"]["klines"][-1].split(",")[0]
         is_trading = (last_trade_date == today_str)
     except Exception as e:
-        log.warning(f"Trading day check failed: {e}, defaulting to False (conservative)")
+        log.warning(f"Trading day check (EM) failed: {e}")
+
+    # Fallback to Tencent if EM failed
+    if is_trading is None:
+        try:
+            import json as _json
+            url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000001,day,,,1,qfq'
+            r = req_lib.get(url, timeout=10)
+            data = _json.loads(r.text)
+            stock_data = (data.get('data') or {}).get('sh000001', {})
+            klines = stock_data.get('qfqday') or stock_data.get('day')
+            if klines and len(klines) > 0:
+                last_trade_date = klines[-1][0]
+                is_trading = (last_trade_date == today_str)
+                log.info(f"Trading day check (Tencent fallback): last={last_trade_date}, is_trading={is_trading}")
+        except Exception as e2:
+            log.warning(f"Trading day check (Tencent fallback) also failed: {e2}")
+
+    if is_trading is None:
+        log.warning("Trading day check failed on all sources, defaulting to False (conservative)")
         is_trading = False
 
     _trading_day_cache.update({"date": today_str, "is_trading": is_trading})

@@ -38,7 +38,7 @@ def check_datasource_health():
     from datetime import date
     today_str = date.today().strftime('%Y-%m-%d')
     health = {'em_kline': False, 'em_pool': False, 'em_market': False,
-              'tencent': False, 'ths': False}
+              'tencent': False, 'ths_pool': False, 'ths_concept': False, 'ths_rank': False}
     is_trading = False
     last_trade_date = ''
 
@@ -72,32 +72,52 @@ def check_datasource_health():
     except Exception as e:
         logger.warning(f"[health] 腾讯不可达: {e}")
 
-    # 3. 同花顺 — 尝试拉取涨停池
+    # 3. 同花顺涨停池 (data.10jqka.com.cn)
     #    非交易日/盘前今日数据为空不代表不可达，用最近交易日探测
     try:
         count, _ = ths.fetch_limit_up_pool()
-        health['ths'] = True
-        logger.info(f"[health] 同花顺 OK, 涨停数={count}")
+        health['ths_pool'] = True
+        logger.info(f"[health] 同花顺涨停池 (data.10jqka) OK, 涨停数={count}")
     except ValueError as ve:
         # 网络通但数据为空 — 尝试历史日期探测
-        logger.info(f"[health] 同花顺今日数据为空 (接口可达): {ve}")
+        logger.info(f"[health] 同花顺涨停池今日数据为空 (接口可达): {ve}")
         probe_date = last_trade_date.replace('-', '') if last_trade_date else ''
         if probe_date:
             try:
                 count, _ = ths.fetch_limit_up_pool(probe_date)
-                health['ths'] = True
-                logger.info(f"[health] 同花顺 OK (历史探测 {probe_date}), 涨停数={count}")
+                health['ths_pool'] = True
+                logger.info(f"[health] 同花顺涨停池 OK (历史探测 {probe_date}), 涨停数={count}")
             except ValueError as ve2:
                 # 历史查询也返回空 — 非交易时段接口不提供历史数据
-                health['ths'] = True  # 网络可达，只是非交易时段无数据
-                logger.info(f"[health] 同花顺网络可达但非交易时段无数据: {ve2}")
+                health['ths_pool'] = True  # 网络可达，只是非交易时段无数据
+                logger.info(f"[health] 同花顺涨停池网络可达但非交易时段无数据: {ve2}")
             except Exception as e2:
-                logger.warning(f"[health] 同花顺历史探测网络不通: {e2}")
+                logger.warning(f"[health] 同花顺涨停池历史探测网络不通: {e2}")
         else:
-            logger.warning("[health] 同花顺数据为空且无历史日期可探测")
+            logger.warning("[health] 同花顺涨停池数据为空且无历史日期可探测")
     except Exception as e:
         # 网络不通 (ConnectionError, Timeout 等)
-        logger.warning(f"[health] 同花顺网络不通: {type(e).__name__}: {e}")
+        logger.warning(f"[health] 同花顺涨停池 (data.10jqka) 网络不通: {type(e).__name__}: {e}")
+
+    # 3b. 同花顺概念/行业 (d.10jqka.com.cn)
+    try:
+        ranking = ths.fetch_industry_ranking()
+        health['ths_concept'] = True
+        logger.info(f"[health] 同花顺概念/行业 (d.10jqka) OK, 行业数={len(ranking) if ranking else 0}")
+    except Exception as e:
+        logger.warning(f"[health] 同花顺概念/行业 (d.10jqka) 不可达: {type(e).__name__}: {e}")
+
+    # 3c. 同花顺人气排名 (eq.10jqka.com.cn) — 轻量探测
+    try:
+        from datetime import date as _d
+        _today = _d.today().strftime('%Y-%m-%d')
+        _yesterday = (_d.today() - __import__('datetime').timedelta(days=1)).strftime('%Y-%m-%d')
+        # 用上证指数代码做轻量探测，只检查网络连通性
+        ths.fetch_stock_rank('000001', _today, _yesterday)
+        health['ths_rank'] = True
+        logger.info("[health] 同花顺人气排名 (eq.10jqka) OK")
+    except Exception as e:
+        logger.warning(f"[health] 同花顺人气排名 (eq.10jqka) 不可达: {type(e).__name__}: {e}")
 
     # 4. 东方财富涨停池 (push2ex) — 独立于 push2his
     try:
@@ -192,10 +212,14 @@ def check_datasource_health():
         warnings.append('K线备用源不可达 (不影响核心数据)')
     elif not health['tencent']:
         warnings.append('K线主源不可达，将使用备用源')
-    if not health['ths'] and not health['em_pool']:
+    if not health['ths_pool'] and not health['em_pool']:
         warnings.append('情绪数据源均不可达')
-    elif not health['ths']:
+    elif not health['ths_pool']:
         warnings.append('情绪主源不可达，将使用备用源')
+    if not health['ths_concept']:
+        warnings.append('概念/行业数据源不可达')
+    if not health['ths_rank']:
+        warnings.append('人气排名数据源(THS)不可达')
 
     total_ok = sum(health.values())
     logger.info(f"[health] 数据源检查完成: {total_ok}/{len(health)} 可达, 交易日={is_trading}")
@@ -625,7 +649,7 @@ def fetch_popularity_batch(stocks):
 # =====================================================================
 
 @datasource(
-    ('ths', ths.fetch_limit_up_pool),
+    ('ths_pool', ths.fetch_limit_up_pool),
     ('em_pool', lambda: eastmoney.fetch_limit_up_pool_fallback(
         __import__('datetime').date.today().strftime('%Y%m%d'))),
 )
@@ -635,7 +659,7 @@ def _fetch_limit_up():
 
 
 @datasource(
-    ('ths', ths.fetch_limit_down_pool),
+    ('ths_pool', ths.fetch_limit_down_pool),
     ('em_pool', lambda: eastmoney.fetch_limit_down_pool_fallback(
         __import__('datetime').date.today().strftime('%Y%m%d'))),
 )
@@ -645,7 +669,7 @@ def _fetch_limit_down():
 
 
 @datasource(
-    ('ths', ths.fetch_broken_pool),
+    ('ths_pool', ths.fetch_broken_pool),
     ('em_pool', lambda: eastmoney.fetch_broken_pool_fallback(
         __import__('datetime').date.today().strftime('%Y%m%d'))),
 )
@@ -728,11 +752,11 @@ def can_backfill_sentiment():
     避免业务层直接引用具体数据源名称。
     """
     health = get_source_health()
-    return health.get('ths', False) or health.get('em_pool', False)
+    return health.get('ths_pool', False) or health.get('em_pool', False)
 
 
 @datasource(
-    ('ths', ths.fetch_sentiment_for_date),
+    ('ths_pool', ths.fetch_sentiment_for_date),
     ('em_pool', eastmoney.fetch_sentiment_for_date),
 )
 def fetch_sentiment_for_date(date_str):

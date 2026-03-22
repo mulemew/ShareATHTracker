@@ -211,11 +211,13 @@ def retry(retries=2, delay=0.3, backoff=2, default=None):
 # 按域名/功能分组，粒度细于"整个数据源"，避免一个域名挂导致全部跳过
 # 默认 True (乐观): 首次 health check 之前所有源均可尝试
 _source_health = {
-    'em_kline':  True,   # push2his.eastmoney.com — K线
-    'em_pool':   True,   # push2ex.eastmoney.com  — 涨停/跌停/炸板池
-    'em_market': True,   # push2.eastmoney.com    — 涨跌家数/实时行情
-    'tencent':   True,   # web.ifzq.gtimg.cn      — K线
-    'ths':       True,   # data.10jqka.com.cn     — 涨停池/概念热度等
+    'em_kline':    True,   # push2his.eastmoney.com — K线
+    'em_pool':     True,   # push2ex.eastmoney.com  — 涨停/跌停/炸板池
+    'em_market':   True,   # push2.eastmoney.com    — 涨跌家数/实时行情
+    'tencent':     True,   # web.ifzq.gtimg.cn      — K线
+    'ths_pool':    True,   # data.10jqka.com.cn     — 涨停池/概念热度/最热题材
+    'ths_concept': True,   # d.10jqka.com.cn        — 个股概念标签/行业排名
+    'ths_rank':    True,   # eq.10jqka.com.cn       — 个股热度排名
 }
 
 

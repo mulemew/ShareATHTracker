@@ -525,3 +525,43 @@ def fetch_broken_pool_fallback(today_str):
     pool = (r.json().get('data') or {}).get('pool', [])
     print(f"  [EM fallback] 炸板池: {len(pool)}只")
     return len(pool)
+
+
+def fetch_sentiment_for_date(date_str):
+    """获取指定历史日期的涨停/跌停/炸板数据 (EM源)。
+
+    Args:
+        date_str: 日期字符串，格式 YYYYMMDD
+    Returns:
+        dict with limit_up, limit_down, broken_limit_up, consecutive_limit_up
+        or None if the date has no data (non-trading day).
+    """
+    url = (f'https://push2ex.eastmoney.com/getTopicZTPool'
+           f'?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={date_str}')
+    r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
+    zt_pool = (r.json().get('data') or {}).get('pool', [])
+
+    limit_up = len(zt_pool)
+    if limit_up == 0:
+        return None
+
+    consecutive_limit_up = len([s for s in zt_pool if s.get('zbc', 0) >= 2])
+
+    limit_down = 0
+    try:
+        limit_down = fetch_limit_down_pool_fallback(date_str)
+    except Exception:
+        pass
+
+    broken_limit_up = 0
+    try:
+        broken_limit_up = fetch_broken_pool_fallback(date_str)
+    except Exception:
+        pass
+
+    return {
+        'limit_up': limit_up,
+        'limit_down': limit_down,
+        'broken_limit_up': broken_limit_up,
+        'consecutive_limit_up': consecutive_limit_up,
+    }

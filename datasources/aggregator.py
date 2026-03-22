@@ -643,6 +643,10 @@ def fetch_market_sentiment_data():
     return sentiment
 
 
+@datasource(
+    ('ths',       ths.fetch_sentiment_for_date),
+    ('eastmoney', eastmoney.fetch_sentiment_for_date),
+)
 def fetch_sentiment_for_date(date_str):
     """获取指定日期的涨停/跌停/炸板数据（THS优先，EM备用）。
 
@@ -652,52 +656,4 @@ def fetch_sentiment_for_date(date_str):
         dict with limit_up, limit_down, broken_limit_up, consecutive_limit_up
         or None if the date has no data (non-trading day).
     """
-    # --- 1. 优先使用同花顺 (独立 IP 空间，不受 EM 封禁影响) ---
-    ths_ok = get_source_health().get('ths', True)
-    if ths_ok:
-        try:
-            result = ths.fetch_sentiment_for_date(date_str)
-            if result and result.get('limit_up', 0) > 0:
-                return result
-        except Exception as e:
-            logger.debug(f"[sentiment] THS backfill for {date_str} failed: {e}")
-
-    # --- 2. 东方财富备用 ---
-    try:
-        zt_pool = []
-        try:
-            url = (f'https://push2ex.eastmoney.com/getTopicZTPool'
-                   f'?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={date_str}')
-            headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
-            r = session.get(url, timeout=TIMEOUT, headers=headers)
-            zt_pool = (r.json().get('data') or {}).get('pool', [])
-        except Exception:
-            pass
-
-        limit_up = len(zt_pool)
-        if limit_up == 0:
-            return None
-
-        consecutive_limit_up = len([s for s in zt_pool if s.get('zbc', 0) >= 2])
-
-        limit_down = 0
-        try:
-            limit_down = eastmoney.fetch_limit_down_pool_fallback(date_str)
-        except Exception:
-            pass
-
-        broken_limit_up = 0
-        try:
-            broken_limit_up = eastmoney.fetch_broken_pool_fallback(date_str)
-        except Exception:
-            pass
-
-        return {
-            'limit_up': limit_up,
-            'limit_down': limit_down,
-            'broken_limit_up': broken_limit_up,
-            'consecutive_limit_up': consecutive_limit_up,
-        }
-    except Exception as e:
-        logger.warning(f"fetch_sentiment_for_date({date_str}) failed on both THS and EM: {e}")
-        return None
+    return None

@@ -12,3 +12,5 @@ index.html
 # 临时文件
 *.tmp
 baseline_backup/
+mock_data.py
+industry_chg.json

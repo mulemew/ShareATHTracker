@@ -717,6 +717,7 @@ def fetch_market_sentiment():
     phase, description = detect_market_cycle(sentiment)
     sentiment['cycle_phase'] = phase
     sentiment['cycle_description'] = description
+    sentiment['cycle_score'] = detect_market_cycle_score(sentiment)
 
     print(f"  Market sentiment: 涨停={sentiment['limit_up']}, 跌停={sentiment['limit_down']}, "
           f"炸板率={sentiment['broken_rate']}%, 连板={sentiment['consecutive_limit_up']}, "
@@ -724,62 +725,57 @@ def fetch_market_sentiment():
           f"周期={phase}")
 
     return sentiment
+
+def detect_market_cycle_score(sentiment):
+    """Calculate raw numeric cycle score from sentiment indicators.
+    Score range: approx -12 to +14.
+    Factors: 涨停数, 涨跌比, 炸板率, 连板数, 跌停数.
+    """
+    score = 0
+
+    # 涨停数量 (max +4, min -3)
+    lu = sentiment.get('limit_up', 0)
+    if lu < 20: score -= 3
+    elif lu < 40: score -= 1
+    elif lu < 70: score += 1
+    elif lu < 120: score += 3
+    else: score += 4
+
+    # 涨跌比 (max +3, min -3)
+    adr = sentiment.get('advance_decline_ratio', 1.0)
+    if adr < 0.4: score -= 3
+    elif adr < 0.7: score -= 1
+    elif adr < 1.3: score += 0
+    elif adr < 2.5: score += 2
+    else: score += 3
+
+    # 炸板率 (max +1, min -2)
+    br = sentiment.get('broken_rate', 0)
+    if br > 50: score -= 2
+    elif br > 35: score -= 1
+    elif br < 20: score += 1
+
+    # 连板数 (max +3, min -2)
+    clu = sentiment.get('consecutive_limit_up', 0)
+    if clu == 0: score -= 2
+    elif clu <= 3: score += 0
+    elif clu <= 8: score += 2
+    else: score += 3
+
+    # 跌停数量 (max +1, min -2)
+    ld = sentiment.get('limit_down', 0)
+    if ld > 30: score -= 2
+    elif ld > 15: score -= 1
+    elif ld < 5: score += 1
+
+    return score
+
 def detect_market_cycle(sentiment):
     """Detect short-term market cycle phase based on sentiment indicators.
     Returns (phase_name, description) tuple.
     Phases: 冰点 / 回暖 / 高潮 / 退潮
     """
-    score = 0
-
-    lu = sentiment.get('limit_up', 0)
-    if lu < 20:
-        score -= 3
-    elif lu < 40:
-        score -= 1
-    elif lu < 70:
-        score += 1
-    elif lu < 120:
-        score += 3
-    else:
-        score += 4
-
-    adr = sentiment.get('advance_decline_ratio', 1.0)
-    if adr < 0.4:
-        score -= 3
-    elif adr < 0.7:
-        score -= 1
-    elif adr < 1.3:
-        score += 0
-    elif adr < 2.5:
-        score += 2
-    else:
-        score += 3
-
-    br = sentiment.get('broken_rate', 0)
-    if br > 50:
-        score -= 2
-    elif br > 35:
-        score -= 1
-    elif br < 20:
-        score += 1
-
-    clu = sentiment.get('consecutive_limit_up', 0)
-    if clu == 0:
-        score -= 2
-    elif clu <= 3:
-        score += 0
-    elif clu <= 8:
-        score += 2
-    else:
-        score += 3
-
-    ld = sentiment.get('limit_down', 0)
-    if ld > 30:
-        score -= 2
-    elif ld > 15:
-        score -= 1
-    elif ld < 5:
-        score += 1
+    score = detect_market_cycle_score(sentiment)
 
     if score >= 7:
         phase = '高潮'
@@ -795,6 +791,7 @@ def detect_market_cycle(sentiment):
         desc = '市场情绪极度低迷，亏钱效应明显，但往往酝酿反转机会'
 
     return phase, desc
+
 def main():
     print("=" * 60)
     print("A股历史新高股票筛选器")
@@ -860,8 +857,12 @@ def main():
         history.append({
             'date': today_date,
             'cycle_phase': sentiment['cycle_phase'],
+            'cycle_score': sentiment.get('cycle_score', 0),
             'limit_up': sentiment['limit_up'],
             'limit_down': sentiment['limit_down'],
+            'broken_limit_up': sentiment.get('broken_limit_up', 0),
+            'broken_rate': sentiment.get('broken_rate', 0),
+            'consecutive_limit_up': sentiment.get('consecutive_limit_up', 0),
             'advance_decline_ratio': sentiment['advance_decline_ratio'],
         })
         history = history[-60:]

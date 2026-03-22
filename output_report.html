@@ -38,8 +38,9 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 .quad-grid::before,.quad-grid::after{content:'';position:absolute;z-index:2;pointer-events:none}
 .quad-grid::before{left:50%;top:8%;width:1px;height:84%;background:linear-gradient(to bottom,transparent,rgba(0,255,242,.12) 20%,rgba(0,255,242,.12) 80%,transparent)}
 .quad-grid::after{top:50%;left:8%;height:1px;width:84%;background:linear-gradient(to right,transparent,rgba(0,255,242,.12) 20%,rgba(0,255,242,.12) 80%,transparent)}
-.quad-grid>.card{border:none;border-radius:0;background:transparent;backdrop-filter:none}
-.quad-grid>.card:hover{box-shadow:none;border-color:transparent}
+.quad-grid>.card{border:none;border-radius:0;background:transparent;backdrop-filter:none;transition:transform .4s cubic-bezier(.25,.8,.25,1),box-shadow .4s ease,opacity .35s ease,filter .35s ease;position:relative;z-index:1}
+.quad-grid>.card:hover{transform:translateY(-6px);box-shadow:0 12px 40px rgba(0,255,242,.15),0 4px 15px rgba(255,0,255,.1),inset 0 0 20px rgba(0,255,242,.03);z-index:3}
+.quad-grid:hover>.card:not(:hover){opacity:.55;filter:brightness(.7)}
 .mono{font-family:'JetBrains Mono',monospace}
 .neon-border{border:1px solid rgba(0,255,242,.15);box-shadow:inset 0 0 30px rgba(0,255,242,.03)}
 .neon-glow{text-shadow:0 0 10px var(--cyan),0 0 40px rgba(0,255,242,.2)}
@@ -89,26 +90,33 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 .news-tooltip a:hover{color:#adf;text-decoration-color:#adf}
 /* === MOBILE RESPONSIVE === */
 @media(max-width:1023px){
-  .fp-section{height:auto;min-height:100vh}
+  html{overflow:auto;height:auto}
+  body{overflow:auto;height:auto}
+  .fp-wrapper{height:auto;overflow:visible}
+  .fp-track{transition:none!important;transform:none!important;will-change:auto}
+  .fp-section{height:auto;min-height:auto;overflow:visible}
+  .fp-section.fp-scroll{overflow:visible}
   .fp-inner{padding:1rem 1rem .8rem}
   .fp-title h2{font-size:1.15rem}
-  .fp-section.fp-mobile-scroll{overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none}
-  .fp-section.fp-mobile-scroll::-webkit-scrollbar{display:none}
-  .fp-nav{right:6px;gap:8px}
-  .fp-dot{width:7px;height:7px}
-  .fp-dot.active{width:9px;height:9px}
-  .fp-dot::after{display:none}
+  .fp-nav{display:none}
   .fp-page-num{display:none}
+  .progress-bar{display:none}
   .card{border-radius:8px}
   .quad-grid{grid-template-columns:1fr;grid-template-rows:auto;gap:0.6rem}
   .quad-grid::before,.quad-grid::after{display:none}
   .quad-grid>.card{background:linear-gradient(135deg,rgba(15,15,42,.9),rgba(20,20,56,.7));border:1px solid rgba(0,255,242,.1);border-radius:8px}
-  /* Chart containers need explicit height on mobile since grid won't size them */
   .fp-body .card{min-height:280px}
+  .fp-body{overflow:visible!important}
+  .section{opacity:1!important;transform:none!important}
   /* KPI cards smaller */
   .stat-card{padding:0.6rem!important}
   .stat-card .text-2xl{font-size:1.1rem}
   .stat-card .text-3xl,.stat-card .md\\:text-3xl{font-size:1.4rem}
+  /* Table section: auto height on mobile, table scrolls internally */
+  #tableSection{min-height:auto}
+  #tableSection .fp-body{display:block!important;overflow:visible!important}
+  #tableSection .card{min-height:auto!important;overflow:visible!important}
+  #tableSection .table-container{max-height:60vh;overflow:auto}
 }
 @media(max-width:640px){
   .fp-inner{padding:0.8rem 0.6rem .6rem}
@@ -116,6 +124,14 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
   .data-table td{padding:6px 8px;font-size:11px}
   .data-table th{padding:8px;font-size:10px}
 }
+/* === PAGINATION === */
+.pagination-bar{display:flex;align-items:center;justify-content:space-between;flex-shrink:0;padding:8px 0 0;gap:8px;flex-wrap:wrap}
+.pagination-bar .page-info{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--text2)}
+.pagination-bar .page-btns{display:flex;align-items:center;gap:4px}
+.pagination-bar button{background:rgba(255,255,255,.05);border:1px solid rgba(0,255,242,.15);border-radius:6px;color:var(--text);font-family:'JetBrains Mono',monospace;font-size:12px;padding:4px 12px;cursor:pointer;transition:all .2s}
+.pagination-bar button:hover:not(:disabled){border-color:var(--cyan);color:var(--cyan);box-shadow:var(--glow-cyan)}
+.pagination-bar button:disabled{opacity:.3;cursor:not-allowed}
+.pagination-bar button.active-page{background:rgba(0,255,242,.15);border-color:var(--cyan);color:var(--cyan)}
 </style>
 <noscript><style>.section{opacity:1!important;transform:none!important}</style></noscript>
 </head>
@@ -167,6 +183,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
       </div>
     </div>
     <div class="flex-shrink-0 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2" id="secondaryStats"></div>
+    <div class="card p-3 flex-shrink-0" style="height:160px;margin-top:6px"><div id="sentimentLineChart" style="width:100%;height:100%"></div></div>
     <div class="flex-shrink-0 flex items-center gap-3 mt-1">
       <div class="w-1 h-5 rounded-full" style="background:linear-gradient(to bottom,var(--magenta),transparent)"></div>
       <span class="text-sm font-semibold text-gray-400 tracking-wide">题材概念热力 · 板块分布</span>
@@ -219,14 +236,14 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 
 <!-- PAGE 4: DATA TABLE -->
 <section class="fp-section fp-scroll section" id="tableSection" data-page="4">
-<div class="fp-inner">
+<div class="fp-inner" style="padding-bottom:2rem">
   <div class="fp-title flex items-center gap-3">
     <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--cyan),transparent)"></div>
     <h2 class="text-2xl font-bold tracking-tight">全量数据矩阵</h2>
     <div class="flex-1 h-px bg-gradient-to-r from-cyan-500/20 to-transparent ml-4"></div>
   </div>
-  <div class="fp-body" style="min-height:0;overflow:hidden">
-  <div class="card p-4 flex flex-col" style="flex:1;min-height:0">
+  <div class="fp-body" style="min-height:0;overflow:hidden;display:flex;flex-direction:column">
+  <div class="card p-4 flex flex-col" style="flex:1;min-height:0;overflow:hidden">
     <div class="flex flex-wrap gap-3 mb-4 items-center flex-shrink-0">
       <input type="text" class="search-input flex-1 min-w-[200px]" placeholder="搜索代码 / 名称 / 行业 / 概念..." id="searchInput">
       <div class="flex gap-2" id="boardFilters">
@@ -236,16 +253,19 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
         <button class="tag tag-star cursor-pointer hover:opacity-80 board-filter" data-board="科创板">科创板</button>
       </div>
     </div>
-    <div class="table-container" style="flex:1;min-height:0;overflow:auto">
+    <div class="table-container" style="flex:1;min-height:0;overflow-x:auto;overflow-y:hidden">
       <table class="data-table" id="mainTable">
         <thead><tr id="tableHead"></tr></thead>
         <tbody id="tableBody"></tbody>
       </table>
     </div>
-    <div class="mt-2 text-xs text-gray-500 mono flex-shrink-0" id="tableCount"></div>
-    <div class="mt-1 text-center text-xs text-gray-700 flex-shrink-0">报告仅供研究参考，不做任何投资建议</div>
+    <div class="pagination-bar" style="padding:4px 0 0">
+      <div class="page-info" id="tableCount"></div>
+      <div class="page-btns" id="pageBtns"></div>
+    </div>
   </div>
   </div>
+  <div style="flex-shrink:0;text-align:center;font-size:11px;color:rgba(255,255,255,.18);padding:12px 0 8px">报告仅供研究参考，不做任何投资建议</div>
 </div>
 <div class="fp-page-num">04 / 04</div>
 </section>
@@ -270,6 +290,9 @@ const SENTIMENT=/*__SENTIMENT__*/{}/*__SENTIMENT_END__*/;
 
 // ===== BOARD RANKINGS (injected by generate_report.py) =====
 const BOARD_RANKS=/*__BOARD_RANKS__*/{}/*__BOARD_RANKS_END__*/;
+
+// ===== SENTIMENT HISTORY (injected by generate_report.py) =====
+const SENTIMENT_HISTORY=/*__SENTIMENT_HISTORY__*/[]/*__SENTIMENT_HISTORY_END__*/;
 
 // ===== UTILITIES =====
 const C={cyan:'#00fff2',mag:'#ff00ff',purple:'#7b2ff7',pink:'#ff6bda',gold:'#ffd700',green:'#00cc66',red:'#ff4444',bg:'#0a0a1a',bg2:'#0f0f2a',bg3:'#141438',text:'#e0e0ff',text2:'#8888aa'};
@@ -437,7 +460,7 @@ function renderStrengthBar(){
   const N=sorted.length;
   const showAll=N<=30;
   const startPct=showAll?0:Math.max(0,100-Math.round(30/N*100));
-  c.setOption({...eTheme,title:{text:'强势度评分排名',left:'center',...eTheme.title},tooltip:{...eTheme.tooltip,trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(0,255,242,.03)'}},formatter:p=>{const d=p[0];const s=sorted[d.dataIndex];return `<div style="font-weight:700">${s.name} ${s.code}</div><div>强度评分: <span style="color:${C.cyan}">${s.strength_score}</span></div><div>驱动题材: <span style="color:${C.mag}">${s.driving_concept||'-'}</span></div><div>连续新高: ${s.consecutive_new_high_days}天</div><div>本轮牛市涨幅: ${s.gain_since_924}%</div>`}},grid:{left:90,right:30,top:50,bottom:showAll?30:55},xAxis:{type:'value',axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}},axisLabel:{color:'#666'},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}},max:100},yAxis:{type:'category',data:sorted.map(d=>d.name),axisLine:{show:false},axisTick:{show:false},axisLabel:{color:'#aaa',fontSize:12}},dataZoom:showAll?[]:[{type:'slider',yAxisIndex:0,right:2,width:14,start:startPct,end:100,fillerColor:'rgba(0,255,242,.15)',borderColor:'rgba(255,255,255,.08)',handleStyle:{color:'rgba(0,255,242,.6)'},textStyle:{color:'#888'}},{type:'inside',yAxisIndex:0,start:startPct,end:100}],series:[{type:'bar',data:sorted.map(d=>({value:d.strength_score,itemStyle:{color:new echarts.graphic.LinearGradient(0,0,1,0,[{offset:0,color:'rgba(123,47,247,.8)'},{offset:1,color:d.strength_score>60?C.cyan:d.strength_score>40?C.mag:'#ff4444'}]),borderRadius:[0,4,4,0]}})),barWidth:16,label:{show:true,position:'right',formatter:'{c}',color:'#aaa',fontSize:11,fontFamily:'JetBrains Mono'}}]});
+  c.setOption({...eTheme,title:{text:'强势度评分排名',left:'center',...eTheme.title},tooltip:{...eTheme.tooltip,trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(0,255,242,.03)'}},formatter:p=>{const d=p[0];const s=sorted[d.dataIndex];return `<div style="font-weight:700">${s.name} ${s.code}</div><div>强度评分: <span style="color:${C.cyan}">${s.strength_score}</span></div><div>驱动题材: <span style="color:${C.mag}">${s.driving_concept||'-'}</span></div><div>连续新高: ${s.consecutive_new_high_days}天</div><div>本轮牛市涨幅: ${s.gain_since_924}%</div>`}},grid:{left:90,right:showAll?30:55,top:50,bottom:showAll?30:55},xAxis:{type:'value',axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}},axisLabel:{color:'#666'},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}},max:100},yAxis:{type:'category',data:sorted.map(d=>d.name),axisLine:{show:false},axisTick:{show:false},axisLabel:{color:'#aaa',fontSize:12}},dataZoom:showAll?[]:[{type:'slider',yAxisIndex:0,right:4,width:22,start:startPct,end:100,handleIcon:'M-1,-6L1,-6L1,6L-1,6Z',handleSize:'110%',handleStyle:{color:'rgba(0,255,242,.9)',borderColor:'rgba(0,255,242,.5)',borderWidth:1,shadowBlur:8,shadowColor:'rgba(0,255,242,.4)'},moveHandleSize:0,fillerColor:'rgba(0,255,242,.08)',backgroundColor:'rgba(255,255,255,.03)',borderColor:'rgba(255,255,255,.06)',brushSelect:false,textStyle:{color:'#888'},emphasis:{handleStyle:{color:'rgba(0,255,242,1)',shadowBlur:14,shadowColor:'rgba(0,255,242,.7)'}}},{type:'inside',yAxisIndex:0,start:startPct,end:100}],series:[{type:'bar',data:sorted.map(d=>({value:d.strength_score,itemStyle:{color:new echarts.graphic.LinearGradient(0,0,1,0,[{offset:0,color:'rgba(123,47,247,.8)'},{offset:1,color:d.strength_score>60?C.cyan:d.strength_score>40?C.mag:'#ff4444'}]),borderRadius:[0,4,4,0]}})),barWidth:16,label:{show:true,position:'right',formatter:'{c}',color:'#aaa',fontSize:11,fontFamily:'JetBrains Mono'}}]});
   return c;
 }
 
@@ -493,6 +516,20 @@ function renderRiskReward(){
   return c;
 }
 
+// ===== SENTIMENT CYCLE LINE CHART =====
+function renderSentimentLine(){
+  const c=initChart('sentimentLineChart');if(!c)return;
+  if(!SENTIMENT_HISTORY||SENTIMENT_HISTORY.length===0)return;
+  // Take last ~22 trading days (approx 1 month)
+  const data=SENTIMENT_HISTORY.slice(-22);
+  const dates=data.map(d=>d.date.slice(5)); // MM-DD
+  const scores=data.map(d=>d.cycle_score??0);
+  const phaseColors={'冰点':'#00bfff','退潮':'#8888aa','回暖':'#ffd700','高潮':'#ff4444'};
+  // Mark areas for phase thresholds
+  c.setOption({...eTheme,title:{text:'情绪周期走势（近一月）',left:'center',top:2,...eTheme.title,textStyle:{...eTheme.title?.textStyle,fontSize:13}},tooltip:{...eTheme.tooltip,trigger:'axis',formatter:p=>{const d=data[p[0].dataIndex];const ph=d.cycle_phase||'-';const clr=phaseColors[ph]||'#aaa';return `<div style="font-size:12px"><b>${d.date}</b></div><div>得分: <span style="color:${clr};font-weight:700">${d.cycle_score??'-'}</span></div><div>阶段: <span style="color:${clr}">${ph}</span></div><div>涨停: ${d.limit_up||0}  跌停: ${d.limit_down||0}</div><div>涨跌比: ${(d.advance_decline_ratio||0).toFixed(2)}</div>`}},grid:{left:40,right:16,top:32,bottom:22},xAxis:{type:'category',data:dates,axisLabel:{color:'#666',fontSize:10},axisLine:{lineStyle:{color:'rgba(255,255,255,.08)'}},axisTick:{show:false}},yAxis:{type:'value',axisLabel:{color:'#555',fontSize:10},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}},axisLine:{show:false}},visualMap:{show:false,pieces:[{lt:-3,color:'#00bfff'},{gte:-3,lt:2,color:'#8888aa'},{gte:2,lt:7,color:'#ffd700'},{gte:7,color:'#ff4444'}]},series:[{type:'line',data:scores,smooth:0.3,symbol:'circle',symbolSize:6,lineStyle:{width:2.5},areaStyle:{color:new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(0,255,242,.15)'},{offset:1,color:'rgba(0,255,242,0)'}])},markLine:{silent:true,symbol:'none',lineStyle:{type:'dashed',width:1,opacity:.5},data:[{yAxis:7,label:{formatter:'高潮',color:'#ff4444',fontSize:9},lineStyle:{color:'rgba(255,68,68,.3)'}},{yAxis:2,label:{formatter:'回暖',color:'#ffd700',fontSize:9},lineStyle:{color:'rgba(255,215,0,.3)'}},{yAxis:-3,label:{formatter:'冰点',color:'#00bfff',fontSize:9},lineStyle:{color:'rgba(0,191,255,.3)'}}]}}]});
+  return c;
+}
+
 // ===== DATA TABLE =====
 const TABLE_COLS=[
   {key:'code',label:'代码',fmt:v=>`<a href="https://stockpage.10jqka.com.cn/${v}/" target="_blank" rel="noopener" class="mono" style="color:${C.cyan};text-decoration:none;border-bottom:1px dashed rgba(0,255,242,.3)" title="在同花顺查看">${v}</a>`},
@@ -535,6 +572,22 @@ const TABLE_COLS=[
 ];
 
 let sortCol=null,sortDir=1,filterBoard='all',searchTerm='';
+let currentPage=1,pageSize=50;
+
+function calcPageSize(){
+  const container=document.querySelector('.table-container');
+  const thead=document.querySelector('#mainTable thead');
+  const tbody=document.getElementById('tableBody');
+  if(!container||!thead)return;
+  const availH=container.clientHeight-thead.offsetHeight;
+  // Measure actual row height from rendered rows
+  let rowH=33;
+  if(tbody&&tbody.firstElementChild){
+    rowH=tbody.firstElementChild.offsetHeight||33;
+  }
+  const auto=Math.max(5,Math.floor(availH/rowH));
+  if(auto!==pageSize){pageSize=auto;currentPage=1;}
+}
 
 function renderTable(){
   const head=document.getElementById('tableHead');
@@ -554,12 +607,15 @@ function renderTable(){
   sortDir=-1;
   head.querySelector(`th[data-idx="${sortCol}"]`).className='sorted-desc sticky-col-'+sortCol;
   fillTable();
+  // After first render, re-measure actual row height and re-fill if pageSize changed
+  requestAnimationFrame(()=>{calcPageSize();fillTable()});
   // Measure first column width to position the second sticky column
   const th0=head.querySelector('.sticky-col-0');
   if(th0){document.getElementById('mainTable').style.setProperty('--col0-width',th0.offsetWidth+'px')}
 }
 
 function fillTable(){
+  calcPageSize();
   let filtered=[...DATA];
   if(filterBoard!=='all')filtered=filtered.filter(d=>d.board===filterBoard);
   if(searchTerm){
@@ -577,16 +633,45 @@ function fillTable(){
       return sortDir*((va||0)-(vb||0));
     });
   }
+  const total=filtered.length;
+  const ps=pageSize||total;
+  const totalPages=ps>0?Math.max(1,Math.ceil(total/ps)):1;
+  if(currentPage>totalPages)currentPage=totalPages;
+  const start=ps>0?(currentPage-1)*ps:0;
+  const pageData=ps>0?filtered.slice(start,start+ps):filtered;
   const body=document.getElementById('tableBody');
-  body.innerHTML=filtered.map(d=>
+  body.innerHTML=pageData.map(d=>
     `<tr>${TABLE_COLS.map((col,i)=>{
       const v=d[col.key];
       const cls=i<2?` class="sticky-col-${i}"`:'';
       return `<td${cls}>${col.fmt?col.fmt(v,d):(v??'-')}</td>`;
     }).join('')}</tr>`
   ).join('');
-  document.getElementById('tableCount').textContent=`显示 ${filtered.length} / ${DATA.length} 条`;
+  const showStart=total>0?start+1:0;
+  const showEnd=Math.min(start+ps,total);
+  document.getElementById('tableCount').textContent=ps>0?`${showStart}-${showEnd} / ${total} 条`:`${total} / ${total} 条`;
+  renderPagination(totalPages);
 }
+
+function renderPagination(totalPages){
+  const container=document.getElementById('pageBtns');
+  if(!container)return;
+  if(totalPages<=1||pageSize===0){container.innerHTML='';return;}
+  let html='';
+  html+=`<button onclick="gotoPage(${currentPage-1})" ${currentPage<=1?'disabled':''}>◀</button>`;
+  const maxVisible=5;
+  let startP=Math.max(1,currentPage-Math.floor(maxVisible/2));
+  let endP=Math.min(totalPages,startP+maxVisible-1);
+  if(endP-startP<maxVisible-1)startP=Math.max(1,endP-maxVisible+1);
+  if(startP>1){html+=`<button onclick="gotoPage(1)">1</button>`;if(startP>2)html+=`<span style="color:var(--text2);font-size:12px;padding:0 2px">…</span>`;}
+  for(let p=startP;p<=endP;p++){
+    html+=`<button onclick="gotoPage(${p})" class="${p===currentPage?'active-page':''}">${p}</button>`;
+  }
+  if(endP<totalPages){if(endP<totalPages-1)html+=`<span style="color:var(--text2);font-size:12px;padding:0 2px">…</span>`;html+=`<button onclick="gotoPage(${totalPages})">${totalPages}</button>`;}
+  html+=`<button onclick="gotoPage(${currentPage+1})" ${currentPage>=totalPages?'disabled':''}>▶</button>`;
+  container.innerHTML=html;
+}
+function gotoPage(p){currentPage=p;fillTable();}
 
 // ===== CYCLE INDICATOR =====
 function renderCycleIndicator(){
@@ -614,25 +699,31 @@ document.addEventListener('DOMContentLoaded',()=>{
     renderKPI();
   }catch(e){console.error('renderKPI failed:',e)}
   try{
-    charts=[renderTreemap(),renderBoardPie(),renderMcapDist(),renderConceptBar(),renderStrengthBar(),renderBubble(),renderGainCompare(),renderTurnoverScatter(),renderRadar(),renderRiskReward()].filter(Boolean);
+    charts=[renderTreemap(),renderBoardPie(),renderSentimentLine(),renderMcapDist(),renderConceptBar(),renderStrengthBar(),renderBubble(),renderGainCompare(),renderTurnoverScatter(),renderRadar(),renderRiskReward()].filter(Boolean);
   }catch(e){console.error('Chart render failed:',e)}
   try{
     renderTable();
   }catch(e){console.error('renderTable failed:',e)}
 
   // Search & filter
-  document.getElementById('searchInput').addEventListener('input',e=>{searchTerm=e.target.value;fillTable()});
+  document.getElementById('searchInput').addEventListener('input',e=>{searchTerm=e.target.value;currentPage=1;fillTable()});
   document.querySelectorAll('.board-filter').forEach(btn=>{
     btn.addEventListener('click',()=>{
       document.querySelectorAll('.board-filter').forEach(b=>b.style.opacity='.5');
       btn.style.opacity='1';
       filterBoard=btn.dataset.board;
+      currentPage=1;
       fillTable();
     });
   });
 
-  // Resize charts on window resize
-  window.addEventListener('resize',()=>charts.forEach(c=>c&&c.resize()));
+  // Resize charts on window resize & recalc table pagination
+  let resizeTimer;
+  window.addEventListener('resize',()=>{
+    charts.forEach(c=>c&&c.resize());
+    clearTimeout(resizeTimer);
+    resizeTimer=setTimeout(()=>{calcPageSize();fillTable()},200);
+  });
 
   // ===== FULLPAGE NAVIGATION =====
   const fpTrack=document.getElementById('fpTrack');
@@ -679,51 +770,56 @@ document.addEventListener('DOMContentLoaded',()=>{
     dot.addEventListener('click',()=>goToPage(+dot.dataset.idx));
   });
 
-  // Wheel event: intercept and go to next/prev page
+  // Wheel event: intercept and go to next/prev page (desktop only)
   const isMobile=()=>window.innerWidth<1024;
-  document.addEventListener('wheel',(e)=>{
-    // If current page is scrollable (table or mobile-scroll sections), allow internal scroll unless at boundary
-    const section=fpSections[currentPage];
-    if(section&&(section.classList.contains('fp-scroll')||(isMobile()&&section.classList.contains('fp-mobile-scroll')))){
-      const st=section.scrollTop;
-      const sh=section.scrollHeight;
-      const ch=section.clientHeight;
-      if(e.deltaY>0&&st+ch<sh-2){return}
-      if(e.deltaY<0&&st>2){return}
-    }
-    e.preventDefault();
-    if(isAnimating)return;
-    if(e.deltaY>0){
-      goToPage(currentPage+1);
-    }else if(e.deltaY<0){
-      goToPage(currentPage-1);
-    }
-  },{passive:false});
 
-  // Touch swipe support for mobile
-  let touchStartY=0;
-  let touchStartTime=0;
-  document.addEventListener('touchstart',(e)=>{
-    touchStartY=e.touches[0].clientY;
-    touchStartTime=Date.now();
-  },{passive:true});
-  document.addEventListener('touchend',(e)=>{
-    const dy=touchStartY-e.changedTouches[0].clientY;
-    const dt=Date.now()-touchStartTime;
-    // If current page is scrollable, check boundary
-    const section=fpSections[currentPage];
-    if(section&&(section.classList.contains('fp-scroll')||(isMobile()&&section.classList.contains('fp-mobile-scroll')))){
-      const st=section.scrollTop;
-      const sh=section.scrollHeight;
-      const ch=section.clientHeight;
-      if(dy>0&&st+ch<sh-2)return;
-      if(dy<0&&st>2)return;
-    }
-    if(Math.abs(dy)>50&&dt<600){
-      if(dy>0)goToPage(currentPage+1);
-      else goToPage(currentPage-1);
-    }
-  },{passive:true});
+  if(!isMobile()){
+    document.addEventListener('wheel',(e)=>{
+      // If current page is scrollable (table or mobile-scroll sections), allow internal scroll unless at boundary
+      const section=fpSections[currentPage];
+      if(section&&section.classList.contains('fp-scroll')){
+        const st=section.scrollTop;
+        const sh=section.scrollHeight;
+        const ch=section.clientHeight;
+        if(e.deltaY>0&&st+ch<sh-2){return}
+        if(e.deltaY<0&&st>2){return}
+      }
+      e.preventDefault();
+      if(isAnimating)return;
+      if(e.deltaY>0){
+        goToPage(currentPage+1);
+      }else if(e.deltaY<0){
+        goToPage(currentPage-1);
+      }
+    },{passive:false});
+  }
+
+  // Touch swipe support (desktop only — mobile uses native scroll)
+  if(!isMobile()){
+    let touchStartY=0;
+    let touchStartTime=0;
+    document.addEventListener('touchstart',(e)=>{
+      touchStartY=e.touches[0].clientY;
+      touchStartTime=Date.now();
+    },{passive:true});
+    document.addEventListener('touchend',(e)=>{
+      const dy=touchStartY-e.changedTouches[0].clientY;
+      const dt=Date.now()-touchStartTime;
+      // If current page is scrollable, check boundary
+      const section=fpSections[currentPage];
+      if(section&&section.classList.contains('fp-scroll')){
+        const st=section.scrollTop;
+        const sh=section.scrollHeight;
+        const ch=section.clientHeight;
+        if(dy>0&&st+ch<sh-2)return;
+        if(dy<0&&st>2)return;
+      }
+      if(Math.abs(dy)>50&&dt<600){
+        if(dy>0)goToPage(currentPage+1);
+        else goToPage(currentPage-1);
+      }
+    },{passive:true});
+  }
 
   // Reveal animation for a page
   function revealPage(section){
@@ -767,16 +863,26 @@ document.addEventListener('DOMContentLoaded',()=>{
     charts.forEach(c=>c&&c.resize());
   },4000);
 
-  // Keyboard navigation
-  document.addEventListener('keydown',e=>{
-    if(e.key==='ArrowDown'||e.key==='PageDown'){
-      e.preventDefault();
-      goToPage(currentPage+1);
-    }else if(e.key==='ArrowUp'||e.key==='PageUp'){
-      e.preventDefault();
-      goToPage(currentPage-1);
-    }
-  });
+  // Keyboard navigation (desktop only)
+  if(!isMobile()){
+    document.addEventListener('keydown',e=>{
+      if(e.key==='ArrowDown'||e.key==='PageDown'){
+        e.preventDefault();
+        goToPage(currentPage+1);
+      }else if(e.key==='ArrowUp'||e.key==='PageUp'){
+        e.preventDefault();
+        goToPage(currentPage-1);
+      }
+    });
+  }
+
+  // Mobile: reveal all sections immediately, no page-snap
+  if(isMobile()){
+    document.querySelectorAll('.section').forEach(el=>{
+      el.style.opacity='1';el.style.transform='none';
+    });
+    charts.forEach(c=>c&&c.resize());
+  }
 });
 
 // --- Custom HTML tooltip for news/announcements with clickable links ---

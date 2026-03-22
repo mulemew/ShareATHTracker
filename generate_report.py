@@ -13,6 +13,7 @@ TEMPLATE_FILE = os.path.join(os.path.dirname(__file__), 'output_report.html')
 DATA_FILE = os.path.join(os.path.dirname(__file__), 'new_high_stocks.json')
 SENTIMENT_FILE = os.path.join(os.path.dirname(__file__), 'market_sentiment.json')
 BOARD_RANKS_FILE = os.path.join(os.path.dirname(__file__), 'board_ranks.json')
+SENTIMENT_HISTORY_FILE = os.path.join(os.path.dirname(__file__), 'sentiment_history.json')
 OUTPUT_FILE = os.path.join(os.path.dirname(__file__), 'index.html')
 
 
@@ -61,6 +62,18 @@ def main():
     html = html.replace(
         '/*__BOARD_RANKS__*/{}/*__BOARD_RANKS_END__*/',
         f'/*__BOARD_RANKS__*/{board_ranks_json}/*__BOARD_RANKS_END__*/',
+    )
+
+    # 1d. Replace SENTIMENT_HISTORY array
+    sentiment_history = []
+    if os.path.exists(SENTIMENT_HISTORY_FILE):
+        with open(SENTIMENT_HISTORY_FILE, 'r', encoding='utf-8') as f:
+            sentiment_history = json.load(f)
+    sh_json = json.dumps(sentiment_history, ensure_ascii=False, separators=(',', ':'))
+    sh_json = sh_json.replace('</', '<\\/')
+    html = html.replace(
+        '/*__SENTIMENT_HISTORY__*/[]/*__SENTIMENT_HISTORY_END__*/',
+        f'/*__SENTIMENT_HISTORY__*/{sh_json}/*__SENTIMENT_HISTORY_END__*/',
     )
 
     # 2. Update date/time in title and hero section

@@ -13,6 +13,7 @@ TEMPLATE_FILE = os.path.join(os.path.dirname(__file__), 'output_report.html')
 DATA_FILE = os.path.join(os.path.dirname(__file__), 'new_high_stocks.json')
 SENTIMENT_FILE = os.path.join(os.path.dirname(__file__), 'market_sentiment.json')
 BOARD_RANKS_FILE = os.path.join(os.path.dirname(__file__), 'board_ranks.json')
+INDUSTRY_CHG_FILE = os.path.join(os.path.dirname(__file__), 'industry_chg.json')
 SENTIMENT_HISTORY_FILE = os.path.join(os.path.dirname(__file__), 'sentiment_history.json')
 OUTPUT_FILE = os.path.join(os.path.dirname(__file__), 'index.html')
 
@@ -64,7 +65,19 @@ def main():
         f'/*__BOARD_RANKS__*/{board_ranks_json}/*__BOARD_RANKS_END__*/',
     )
 
-    # 1d. Replace SENTIMENT_HISTORY array
+    # 1d. Replace INDUSTRY_CHG object (industry index changes)
+    industry_chg = {}
+    if os.path.exists(INDUSTRY_CHG_FILE):
+        with open(INDUSTRY_CHG_FILE, 'r', encoding='utf-8') as f:
+            industry_chg = json.load(f)
+    industry_chg_json = json.dumps(industry_chg, ensure_ascii=False, separators=(',', ':'))
+    industry_chg_json = industry_chg_json.replace('</', '<\\/')
+    html = html.replace(
+        '/*__INDUSTRY_CHG__*/{}/*__INDUSTRY_CHG_END__*/',
+        f'/*__INDUSTRY_CHG__*/{industry_chg_json}/*__INDUSTRY_CHG_END__*/',
+    )
+
+    # 1e. Replace SENTIMENT_HISTORY array
     sentiment_history = []
     if os.path.exists(SENTIMENT_HISTORY_FILE):
         with open(SENTIMENT_HISTORY_FILE, 'r', encoding='utf-8') as f:

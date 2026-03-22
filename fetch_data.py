@@ -687,7 +687,13 @@ def assign_driving_concept(new_highs):
     print(f"  Hottest: ATH industry={ath_hot_industry}({ath_hot_industry_cnt}), "
           f"ATH concept={ath_hot_concept}({ath_hot_concept_cnt})")
 
-    return new_highs, board_ranks_by_name, hottest, persistent_concepts
+    # Build industry index change map (name -> chg%)
+    industry_chg_map = {}
+    for _bid, info in ths_industry_pool.items():
+        if info['name']:
+            industry_chg_map[info['name']] = round(info['chg'], 2)
+
+    return new_highs, board_ranks_by_name, hottest, persistent_concepts, industry_chg_map
 def fetch_popularity(new_highs):
     """Attach popularity rankings from Eastmoney and THS."""
     em_data, ths_data = aggregator.fetch_popularity_batch(new_highs)
@@ -1082,7 +1088,7 @@ def main():
     new_highs = _apply_announcements(new_highs, ann_res)
 
     # Assign driving concept
-    new_highs, board_ranks, hottest, persistent_concepts = assign_driving_concept(new_highs)
+    new_highs, board_ranks, hottest, persistent_concepts, industry_chg_map = assign_driving_concept(new_highs)
 
     # Update sentiment with hottest data
     sentiment.update(hottest)
@@ -1110,6 +1116,12 @@ def main():
     with open(board_ranks_file, 'w') as f:
         json.dump(board_ranks_output, f, ensure_ascii=False, separators=(',', ':'))
     print(f"  Board rankings saved (THS): {len(board_ranks)} boards ({len(board_ranks_output)} keys incl. IDs)")
+
+    # Save industry index changes
+    industry_chg_file = os.path.join(os.path.dirname(__file__), 'industry_chg.json')
+    with open(industry_chg_file, 'w') as f:
+        json.dump(industry_chg_map, f, ensure_ascii=False, separators=(',', ':'))
+    print(f"  Industry index changes saved: {len(industry_chg_map)} industries")
 
     # Step 11: Fetch popularity rankings
     new_highs = fetch_popularity(new_highs)

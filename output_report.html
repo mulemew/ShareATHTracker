@@ -432,11 +432,11 @@ function renderTreemap(){
   function chgColor(chg){
     const abs=Math.abs(chg);
     const t=Math.min(abs/10,1);// 0~1, 10%封顶
-    if(chg>0.01){// red: 暗红 → 亮红
-      return `rgb(${Math.round(60+195*t)},${Math.round(30*(1-t))},${Math.round(30*(1-t))})`}
-    if(chg<-0.01){// green: 暗绿 → 亮绿
-      return `rgb(${Math.round(25*(1-t))},${Math.round(50+205*t)},${Math.round(35+30*t)})`}
-    return 'rgb(55,55,65)';// flat ≈ 0
+    if(chg>0.01){// red: 暗红 → 中红
+      return `rgb(${Math.round(50+130*t)},${Math.round(20*(1-t))},${Math.round(20*(1-t))})`}
+    if(chg<-0.01){// green: 暗绿 → 中绿
+      return `rgb(${Math.round(18*(1-t))},${Math.round(40+130*t)},${Math.round(28+20*t)})`}
+    return 'rgb(45,45,55)';// flat ≈ 0
   }
   const treeData=Object.entries(conceptMap)
     .filter(([,info])=>info.stocks.length>=2)

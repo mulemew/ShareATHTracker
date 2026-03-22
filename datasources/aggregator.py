@@ -515,3 +515,54 @@ def fetch_market_sentiment_data():
         print(f"  [WARN] Failed to fetch THS industry ranking: {e}")
 
     return sentiment
+
+
+def fetch_sentiment_for_date(date_str):
+    """获取指定日期的涨停/跌停/炸板数据（仅东方财富，用于历史回补）。
+
+    Args:
+        date_str: 日期字符串，格式 YYYYMMDD
+    Returns:
+        dict with limit_up, limit_down, broken_limit_up, consecutive_limit_up
+        or None if the date has no data (non-trading day).
+    """
+    try:
+        zt_pool = []
+        try:
+            url = f'https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={date_str}'
+            from datasources import session, TIMEOUT
+            headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
+            r = session.get(url, timeout=TIMEOUT, headers=headers)
+            zt_pool = (r.json().get('data') or {}).get('pool', [])
+        except Exception:
+            pass
+
+        limit_up = len(zt_pool)
+
+        # Non-trading day check
+        if limit_up == 0:
+            return None
+
+        consecutive_limit_up = len([s for s in zt_pool if s.get('zbc', 0) >= 2])
+
+        limit_down = 0
+        try:
+            limit_down = eastmoney.fetch_limit_down_pool_fallback(date_str)
+        except Exception:
+            pass
+
+        broken_limit_up = 0
+        try:
+            broken_limit_up = eastmoney.fetch_broken_pool_fallback(date_str)
+        except Exception:
+            pass
+
+        return {
+            'limit_up': limit_up,
+            'limit_down': limit_down,
+            'broken_limit_up': broken_limit_up,
+            'consecutive_limit_up': consecutive_limit_up,
+        }
+    except Exception as e:
+        logger.warning(f"fetch_sentiment_for_date({date_str}) failed: {e}")
+        return None

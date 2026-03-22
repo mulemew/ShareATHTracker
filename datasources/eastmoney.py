@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 """
 数据源: 东方财富 (eastmoney.com)
-提供: 实际换手率、公告/新闻、概念板块排名、人气排名、涨跌统计、涨跌停池(备用)
+提供: K线数据、实际换手率、公告/新闻、概念板块排名、人气排名、涨跌统计、涨跌停池(备用)
 """
 
 import json
+import time
 import urllib.parse
 
 from datasources import session, TIMEOUT, TIMEOUT_LONG, logger
@@ -14,6 +15,198 @@ EM_HEADERS = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
 
 # Day-level cache for news/announcements
 _news_cache = {'date': '', 'data': {}}
+
+# Per-scan cache for hfq monthly klines (EM)
+_hfq_cache_em = {}
+
+
+def _to_secid(prefix, code):
+    """Convert prefix+code to EM secid format. '1.' for Shanghai, '0.' for Shenzhen."""
+    return f'1.{code}' if prefix == 'sh' else f'0.{code}'
+
+
+def clear_hfq_cache():
+    """Clear per-scan hfq cache. Call at the start of each scan."""
+    _hfq_cache_em.clear()
+
+
+# =====================================================================
+#  K 线数据 (东方财富)
+# =====================================================================
+
+def fetch_monthly_kline(prefix, code, retries=2):
+    """获取月K线 (前复权)，返回与 tencent.fetch_monthly_kline 相同结构的 dict。
+
+    Returns:
+        dict with code, prefix, all_time_high, high_date, ath_excl_current_month, etc.
+        or None on failure.
+    """
+    secid = _to_secid(prefix, code)
+    url = (f'https://push2his.eastmoney.com/api/qt/stock/kline/get'
+           f'?secid={secid}&fields1=f1,f2,f3,f4,f5,f6'
+           f'&fields2=f51,f52,f53,f54,f55,f56,f57'
+           f'&klt=103&fqt=1&end=20991231&lmt=800')
+    for attempt in range(retries):
+        try:
+            r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
+            data = r.json()
+            kline_strs = (data.get('data') or {}).get('klines')
+            if not kline_strs or len(kline_strs) < 2:
+                return None
+
+            # Parse klines: "date,open,close,high,low,volume,turnover,..."
+            klines = []
+            for s in kline_strs:
+                parts = s.split(',')
+                if len(parts) >= 5:
+                    klines.append(parts)
+
+            if len(klines) < 2:
+                return None
+
+            ipo_date = klines[0][0]
+            first_open = float(klines[0][1])
+
+            all_time_high = -999999
+            high_date = ''
+            all_time_low = 999999
+            low_date = ''
+            for k in klines:
+                try:
+                    h = float(k[3])
+                    l = float(k[4])
+                    if h > all_time_high:
+                        all_time_high = h
+                        high_date = k[0]
+                    if l < all_time_low:
+                        all_time_low = l
+                        low_date = k[0]
+                except (ValueError, IndexError):
+                    continue
+
+            # ATH excluding current month (last bar)
+            ath_excl_current = -999999
+            ath_excl_date = ''
+            for k in klines[:-1]:
+                try:
+                    h = float(k[3])
+                    if h > ath_excl_current:
+                        ath_excl_current = h
+                        ath_excl_date = k[0]
+                except (ValueError, IndexError):
+                    continue
+
+            return {
+                'code': code,
+                'prefix': prefix,
+                'all_time_high': all_time_high,
+                'high_date': high_date,
+                'ath_excl_current_month': ath_excl_current,
+                'ath_excl_current_month_date': ath_excl_date,
+                'all_time_low': all_time_low,
+                'low_date': low_date,
+                'ipo_date': ipo_date,
+                'first_open': first_open,
+                'month_count': len(klines),
+            }
+        except Exception as e:
+            if attempt < retries - 1:
+                time.sleep(0.3)
+    return None
+
+
+def fetch_daily_kline(prefix, code, days=60, retries=2):
+    """获取日K线 (前复权)，返回与 tencent.fetch_daily_kline 相同结构的列表。
+
+    Returns:
+        list of [date, open, close, high, low, volume, ...] or None
+    """
+    secid = _to_secid(prefix, code)
+    url = (f'https://push2his.eastmoney.com/api/qt/stock/kline/get'
+           f'?secid={secid}&fields1=f1,f2,f3,f4,f5,f6'
+           f'&fields2=f51,f52,f53,f54,f55,f56,f57'
+           f'&klt=101&fqt=1&end=20991231&lmt={days}')
+    for attempt in range(retries):
+        try:
+            r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
+            data = r.json()
+            kline_strs = (data.get('data') or {}).get('klines')
+            if not kline_strs:
+                return None
+            # Convert to list-of-lists matching tencent format:
+            # [date, open, close, high, low, volume, turnover]
+            result = []
+            for s in kline_strs:
+                parts = s.split(',')
+                if len(parts) >= 6:
+                    result.append(parts[:7] if len(parts) >= 7 else parts)
+            return result if result else None
+        except Exception as e:
+            if attempt < retries - 1:
+                time.sleep(0.3)
+            else:
+                logger.warning(f"[EM] Daily kline failed for {prefix}{code}: {e}")
+    return None
+
+
+def _fetch_hfq_monthly(prefix, code):
+    """获取月K线 (后复权)，返回 klines 列表或 None。"""
+    secid = _to_secid(prefix, code)
+    url = (f'https://push2his.eastmoney.com/api/qt/stock/kline/get'
+           f'?secid={secid}&fields1=f1,f2,f3,f4,f5,f6'
+           f'&fields2=f51,f52,f53,f54,f55,f56,f57'
+           f'&klt=103&fqt=2&end=20991231&lmt=800')
+    try:
+        r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
+        data = r.json()
+        kline_strs = (data.get('data') or {}).get('klines')
+        if not kline_strs or len(kline_strs) < 2:
+            return None
+        result = []
+        for s in kline_strs:
+            parts = s.split(',')
+            if len(parts) >= 5:
+                result.append(parts)
+        return result if len(result) >= 2 else None
+    except Exception as e:
+        logger.warning(f"[EM] hfq monthly fetch failed for {prefix}{code}: {e}")
+        return None
+
+
+def get_hfq_monthly(prefix, code):
+    """获取月K线 (后复权)，带单轮缓存。"""
+    key = f'{prefix}{code}'
+    if key not in _hfq_cache_em:
+        _hfq_cache_em[key] = _fetch_hfq_monthly(prefix, code)
+    return _hfq_cache_em[key]
+
+
+def gain_from_low_hfq(prefix, code):
+    """后复权计算距历史低点涨幅。"""
+    klines = get_hfq_monthly(prefix, code)
+    if not klines:
+        return None
+    try:
+        min_low = min(float(k[4]) for k in klines)
+        current_close = float(klines[-1][2])
+        if min_low <= 0 or current_close <= 0:
+            return None
+        return round((current_close - min_low) / min_low * 100, 2)
+    except Exception as e:
+        logger.warning(f"[EM] gain_from_low_hfq calc failed for {prefix}{code}: {e}")
+        return None
+
+
+def ipo_price_hfq(prefix, code):
+    """后复权 IPO 价格（首根K线开盘价）。"""
+    klines = get_hfq_monthly(prefix, code)
+    if not klines:
+        return None
+    try:
+        return float(klines[0][1])
+    except Exception as e:
+        logger.warning(f"[EM] ipo_price_hfq failed for {prefix}{code}: {e}")
+        return None
 
 # Announcement type priority for sorting
 ANN_PRIORITY_KEYWORDS = [

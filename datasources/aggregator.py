@@ -101,12 +101,29 @@ def get_realtime_data(stock_list):
 
 
 # =====================================================================
-#  K 线数据 (腾讯)
+#  K 线数据 (东方财富主 → 腾讯备)
 # =====================================================================
 
 def clear_hfq_cache():
     """清除后复权月 K 缓存，每轮扫描开始时调用。"""
     tencent.clear_hfq_cache()
+    eastmoney.clear_hfq_cache()
+
+
+def _fetch_monthly_kline_with_fallback(prefix, code):
+    """单只股票月K线: EM → Tencent"""
+    res = eastmoney.fetch_monthly_kline(prefix, code)
+    if res:
+        return res
+    return tencent.fetch_monthly_kline(prefix, code)
+
+
+def _fetch_daily_kline_with_fallback(prefix, code, days=60):
+    """单只股票日K线: EM → Tencent"""
+    res = eastmoney.fetch_daily_kline(prefix, code, days)
+    if res:
+        return res
+    return tencent.fetch_daily_kline(prefix, code, days)
 
 
 def fetch_monthly_klines_batch(to_fetch):
@@ -123,7 +140,7 @@ def fetch_monthly_klines_batch(to_fetch):
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         futures = {}
         for prefix, code, board in to_fetch:
-            f = executor.submit(tencent.fetch_monthly_kline, prefix, code)
+            f = executor.submit(_fetch_monthly_kline_with_fallback, prefix, code)
             futures[f] = (code, board)
         try:
             for future in as_completed(futures, timeout=BATCH_TIMEOUT_LARGE):
@@ -147,8 +164,8 @@ def fetch_monthly_klines_batch(to_fetch):
 
 
 def fetch_daily_kline(prefix, code, days=60):
-    """获取单只股票日 K 线。"""
-    return tencent.fetch_daily_kline(prefix, code, days)
+    """获取单只股票日 K 线 (EM → Tencent)。"""
+    return _fetch_daily_kline_with_fallback(prefix, code, days)
 
 
 def prefetch_daily_klines(stocks, days=250):
@@ -163,7 +180,7 @@ def prefetch_daily_klines(stocks, days=250):
     cache = {}
     with ThreadPoolExecutor(max_workers=20) as executor:
         futures = {
-            executor.submit(tencent.fetch_daily_kline, s['prefix'], s['code'], days): s['code']
+            executor.submit(_fetch_daily_kline_with_fallback, s['prefix'], s['code'], days): s['code']
             for s in stocks
         }
         try:
@@ -201,7 +218,7 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False):
     # offline_mode 由调用方 (fetch_data.py) 基于 preflight 结果统一决定，
     # 此处仅在 online 模式下做一次快速验证，避免盘前数据未更新的误判
     if not offline_mode:
-        ref_klines = tencent.fetch_daily_kline('sh', '000001', days=5)
+        ref_klines = _fetch_daily_kline_with_fallback('sh', '000001', days=5)
         if ref_klines and ref_klines[-1][0] < today_str:
             offline_mode = True
             print(f"  Auto-corrected to offline: last kline date={ref_klines[-1][0]}, today={today_str}")
@@ -211,10 +228,10 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False):
     def _verify_one(item):
         code, rt, hist = item
         prefix = prefix_map.get(code, hist.get('prefix', 'sz'))
-        fresh = tencent.fetch_monthly_kline(prefix, code)
+        fresh = _fetch_monthly_kline_with_fallback(prefix, code)
         daily_ath = 0
         daily_ath_date = ''
-        daily_klines = tencent.fetch_daily_kline(prefix, code, days=30)
+        daily_klines = _fetch_daily_kline_with_fallback(prefix, code, days=30)
         if daily_klines:
             bars = daily_klines[:-1] if offline_mode else [k for k in daily_klines if k[0] < today_str]
             for k in bars:
@@ -246,12 +263,18 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False):
 
 
 def gain_from_low_hfq(prefix, code):
-    """后复权计算距历史低点涨幅。"""
+    """后复权计算距历史低点涨幅 (EM → Tencent)。"""
+    res = eastmoney.gain_from_low_hfq(prefix, code)
+    if res is not None:
+        return res
     return tencent.gain_from_low_hfq(prefix, code)
 
 
 def ipo_price_hfq(prefix, code):
-    """后复权 IPO 价格。"""
+    """后复权 IPO 价格 (EM → Tencent)。"""
+    res = eastmoney.ipo_price_hfq(prefix, code)
+    if res is not None:
+        return res
     return tencent.ipo_price_hfq(prefix, code)
 
 

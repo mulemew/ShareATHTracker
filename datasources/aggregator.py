@@ -59,19 +59,33 @@ def check_datasource_health():
         ref = tencent.fetch_daily_kline('sh', '000001', days=1)
         if ref and len(ref) > 0:
             health['tencent'] = True
-            logger.info(f"[health] 腾讯 OK, 最近K线日期={ref[-1][0]}")
+            tx_last_date = ref[-1][0]
+            if not last_trade_date:
+                last_trade_date = tx_last_date
+            logger.info(f"[health] 腾讯 OK, 最近K线日期={tx_last_date}")
         else:
             logger.warning("[health] 腾讯返回空数据")
     except Exception as e:
         logger.warning(f"[health] 腾讯不可达: {e}")
 
     # 3. 同花顺 — 尝试拉取涨停池
+    #    非交易日/盘前今日数据为空不代表不可达，用最近交易日探测
     try:
         count, _ = ths.fetch_limit_up_pool()
         health['ths'] = True
         logger.info(f"[health] 同花顺 OK, 涨停数={count}")
-    except Exception as e:
-        logger.warning(f"[health] 同花顺不可达: {e}")
+    except Exception:
+        # 今日数据为空，尝试用最近交易日探测连通性
+        probe_date = last_trade_date.replace('-', '') if last_trade_date else ''
+        if probe_date:
+            try:
+                count, _ = ths.fetch_limit_up_pool(probe_date)
+                health['ths'] = True
+                logger.info(f"[health] 同花顺 OK (历史探测 {probe_date}), 涨停数={count}")
+            except Exception as e2:
+                logger.warning(f"[health] 同花顺不可达: {e2}")
+        else:
+            logger.warning("[health] 同花顺不可达: 今日数据为空且无历史日期可探测")
 
     # 周末快速判断 (EM 不可达时的后备)
     if not health['eastmoney']:
@@ -125,9 +139,28 @@ def check_datasource_health():
     # 更新全局健康状态，供 @datasource 装饰器使用
     set_source_health(health)
 
+    # 生成面向业务层的降级摘要 (不暴露具体数据源名)
+    warnings = []
+    if not health['eastmoney'] and not health['tencent']:
+        warnings.append('K线核心数据源均不可达')
+    elif not health['eastmoney']:
+        warnings.append('K线备用源不可达 (不影响核心数据)')
+    elif not health['tencent']:
+        warnings.append('K线主源不可达，将使用备用源')
+    if not health['ths'] and not health['eastmoney']:
+        warnings.append('情绪数据源均不可达')
+    elif not health['ths']:
+        warnings.append('情绪主源不可达，将使用备用源')
+
     total_ok = sum(health.values())
-    logger.info(f"[health] 数据源检查完成: {total_ok}/3 可达, 交易日={is_trading}")
-    return health, is_trading, last_trade_date
+    logger.info(f"[health] 数据源检查完成: {total_ok}/{len(health)} 可达, 交易日={is_trading}")
+    return health, is_trading, last_trade_date, warnings
+
+
+def can_run_scan():
+    """判断是否有足够的数据源支持一轮完整扫描 (至少需要一个K线源)。"""
+    health = get_source_health()
+    return health.get('tencent', False) or health.get('eastmoney', False)
 
 
 # =====================================================================
@@ -641,6 +674,16 @@ def fetch_market_sentiment_data():
         print(f"  [WARN] Failed to fetch THS industry ranking: {e}")
 
     return sentiment
+
+
+def can_backfill_sentiment():
+    """判断是否有可用数据源支持情绪历史回补。
+
+    由 fetch_data.py 在 ensure_sentiment_history() 中调用，
+    避免业务层直接引用具体数据源名称。
+    """
+    health = get_source_health()
+    return health.get('ths', False) or health.get('eastmoney', False)
 
 
 @datasource(

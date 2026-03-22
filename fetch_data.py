@@ -44,17 +44,13 @@ def preflight_check():
         (health, is_trading_day, last_trade_date)
     """
     global _last_health, _last_is_trading_day, _last_trade_date
-    health, is_td, ltd = aggregator.check_datasource_health()
+    health, is_td, ltd, warnings = aggregator.check_datasource_health()
     _last_health = health
     _last_is_trading_day = is_td
     _last_trade_date = ltd
 
-    if not health['tencent']:
-        logger.error("[preflight] 腾讯数据源不可达，K线数据将无法获取！")
-    if not health['eastmoney']:
-        logger.warning("[preflight] 东方财富不可达，将跳过EM直接使用腾讯K线 (不影响核心数据)")
-    if not health['ths']:
-        logger.warning("[preflight] 同花顺不可达，情绪数据将降级到东方财富")
+    for w in warnings:
+        logger.warning(f"[preflight] {w}")
 
     return health, is_td, ltd
 
@@ -825,7 +821,7 @@ def detect_market_cycle(sentiment):
 def ensure_sentiment_history():
     """初始化：加载情绪历史并回补缺失的交易日数据（仅首次调用执行）。
 
-    通过东方财富接口回补近30个交易日的涨停/跌停/炸板数据，
+    通过 aggregator 层回补近30个交易日的涨停/跌停/炸板数据（THS优先，EM备用），
     计算 cycle_score 和 broken_rate，写入 sentiment_history.json。
     后续调用直接返回已加载的历史。
     """
@@ -842,11 +838,9 @@ def ensure_sentiment_history():
             history = []
 
     if not _initialized:
-        # 回补需要 THS 或 EM 至少一个可达
-        ths_ok = _last_health.get('ths', False) if _last_health else False
-        em_ok = _last_health.get('eastmoney', False) if _last_health else False
-        if not ths_ok and not em_ok:
-            logger.info("[backfill] 同花顺和东方财富均不可达，跳过情绪历史回补")
+        # 回补需要至少一个情绪数据源可达
+        if not aggregator.can_backfill_sentiment():
+            logger.info("[backfill] 情绪数据源均不可达，跳过情绪历史回补")
         else:
             existing_dates = {e['date'] for e in history}
             backfill_count = 0
@@ -856,12 +850,12 @@ def ensure_sentiment_history():
             while d > end_d:
                 if d.weekday() < 5:
                     d_iso = d.strftime('%Y-%m-%d')
-                    d_em = d.strftime('%Y%m%d')
+                    d_compact = d.strftime('%Y%m%d')
                     rec = next((e for e in history if e['date'] == d_iso), None)
                     needs_backfill = d_iso not in existing_dates or (rec and 'cycle_score' not in rec)
                     if needs_backfill:
                         try:
-                            raw = aggregator.fetch_sentiment_for_date(d_em)
+                            raw = aggregator.fetch_sentiment_for_date(d_compact)
                             if raw:
                                 lu, ld = raw['limit_up'], raw['limit_down']
                                 broken, clu = raw['broken_limit_up'], raw['consecutive_limit_up']
@@ -913,7 +907,7 @@ def main():
     # Preflight: 数据源连通性检查 + 交易日判断
     health, is_trading_day, last_trade_date = preflight_check()
 
-    if not health['tencent'] and not health['eastmoney']:
+    if not aggregator.can_run_scan():
         logger.error("核心数据源均不可达，跳过本轮扫描")
         return
 

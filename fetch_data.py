@@ -838,60 +838,67 @@ def ensure_sentiment_history():
             history = []
 
     if not _initialized:
-        # 回补需要至少一个情绪数据源可达
-        if not aggregator.can_backfill_sentiment():
-            logger.info("[backfill] 情绪数据源均不可达，跳过情绪历史回补")
-        else:
-            existing_dates = {e['date'] for e in history}
-            backfill_count = 0
-            backfill_errors = 0
-            d = date.today() - timedelta(days=1)
-            end_d = date.today() - timedelta(days=45)  # ~30 trading days
-            while d > end_d:
-                if d.weekday() < 5:
-                    d_iso = d.strftime('%Y-%m-%d')
-                    d_compact = d.strftime('%Y%m%d')
-                    rec = next((e for e in history if e['date'] == d_iso), None)
-                    needs_backfill = d_iso not in existing_dates or (rec and 'cycle_score' not in rec)
-                    if needs_backfill:
-                        try:
-                            raw = aggregator.fetch_sentiment_for_date(d_compact)
-                            if raw:
-                                lu, ld = raw['limit_up'], raw['limit_down']
-                                broken, clu = raw['broken_limit_up'], raw['consecutive_limit_up']
-                                total = lu + broken
-                                br = round(broken / total * 100, 1) if total > 0 else 0
-                                s = {'limit_up': lu, 'limit_down': ld, 'broken_limit_up': broken,
+        # 直接尝试回补，不依赖健康检查预判（海外服务器健康检查可能误判）
+        # 连续失败超过阈值时提前终止，避免无效请求
+        existing_dates = {e['date'] for e in history}
+        backfill_count = 0
+        backfill_errors = 0
+        consecutive_failures = 0
+        max_consecutive_failures = 5
+        d = date.today() - timedelta(days=1)
+        end_d = date.today() - timedelta(days=45)  # ~30 trading days
+        while d > end_d:
+            if consecutive_failures >= max_consecutive_failures:
+                logger.info(f"[backfill] 连续 {max_consecutive_failures} 次失败，提前终止回补")
+                break
+            if d.weekday() < 5:
+                d_iso = d.strftime('%Y-%m-%d')
+                d_compact = d.strftime('%Y%m%d')
+                rec = next((e for e in history if e['date'] == d_iso), None)
+                needs_backfill = d_iso not in existing_dates or (rec and 'cycle_score' not in rec)
+                if needs_backfill:
+                    try:
+                        raw = aggregator.fetch_sentiment_for_date(d_compact)
+                        if raw:
+                            lu, ld = raw['limit_up'], raw['limit_down']
+                            broken, clu = raw['broken_limit_up'], raw['consecutive_limit_up']
+                            total = lu + broken
+                            br = round(broken / total * 100, 1) if total > 0 else 0
+                            s = {'limit_up': lu, 'limit_down': ld, 'broken_limit_up': broken,
+                                 'broken_rate': br, 'consecutive_limit_up': clu}
+                            sc = detect_market_cycle_score(s)
+                            phase, _ = detect_market_cycle(s)
+                            entry = {'date': d_iso, 'cycle_phase': phase, 'cycle_score': sc,
+                                     'limit_up': lu, 'limit_down': ld, 'broken_limit_up': broken,
                                      'broken_rate': br, 'consecutive_limit_up': clu}
-                                sc = detect_market_cycle_score(s)
-                                phase, _ = detect_market_cycle(s)
-                                entry = {'date': d_iso, 'cycle_phase': phase, 'cycle_score': sc,
-                                         'limit_up': lu, 'limit_down': ld, 'broken_limit_up': broken,
-                                         'broken_rate': br, 'consecutive_limit_up': clu}
-                                if rec:
-                                    history = [e if e['date'] != d_iso else {**e, **entry} for e in history]
-                                else:
-                                    history.append(entry)
-                                    existing_dates.add(d_iso)
-                                backfill_count += 1
-                        except Exception as e:
-                            backfill_errors += 1
-                            logger.warning(f"Backfill {d_iso} failed: {e}")
-                d -= timedelta(days=1)
+                            if rec:
+                                history = [e if e['date'] != d_iso else {**e, **entry} for e in history]
+                            else:
+                                history.append(entry)
+                                existing_dates.add(d_iso)
+                            backfill_count += 1
+                            consecutive_failures = 0
+                        else:
+                            consecutive_failures += 1
+                    except Exception as e:
+                        backfill_errors += 1
+                        consecutive_failures += 1
+                        logger.warning(f"Backfill {d_iso} failed: {e}")
+            d -= timedelta(days=1)
 
-            if backfill_count:
-                history.sort(key=lambda x: x['date'])
-                history = history[-60:]
-                with open(SENTIMENT_HISTORY_FILE, 'w') as f:
-                    json.dump(history, f, ensure_ascii=False, indent=2)
-                print(f"  Backfilled {backfill_count} historical sentiment records"
-                      f"{f' ({backfill_errors} errors)' if backfill_errors else ''}")
+        if backfill_count:
+            history.sort(key=lambda x: x['date'])
+            history = history[-60:]
+            with open(SENTIMENT_HISTORY_FILE, 'w') as f:
+                json.dump(history, f, ensure_ascii=False, indent=2)
+            print(f"  Backfilled {backfill_count} historical sentiment records"
+                  f"{f' ({backfill_errors} errors)' if backfill_errors else ''}")
 
-            # 仅在回补无大面积失败时标记完成，否则下次启动仍会重试
-            if backfill_errors <= 3:
-                _initialized = True
-            else:
-                logger.warning(f"[backfill] {backfill_errors} errors, 下次启动将重试回补")
+        # 仅在回补无大面积失败时标记完成，否则下次启动仍会重试
+        if backfill_errors <= 3:
+            _initialized = True
+        else:
+            logger.warning(f"[backfill] {backfill_errors} errors, 下次启动将重试回补")
 
     return history
 

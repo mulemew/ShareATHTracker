@@ -6,10 +6,9 @@
 """
 
 import json
-import time
 import urllib.parse
 
-from datasources import session, TIMEOUT, TIMEOUT_LONG, logger
+from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, retry
 
 EM_HEADERS = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
 
@@ -34,7 +33,8 @@ def clear_hfq_cache():
 #  K 线数据 (东方财富)
 # =====================================================================
 
-def fetch_monthly_kline(prefix, code, retries=2):
+@retry(retries=2, delay=0.3)
+def fetch_monthly_kline(prefix, code):
     """获取月K线 (前复权)，返回与 tencent.fetch_monthly_kline 相同结构的 dict。
 
     Returns:
@@ -46,76 +46,69 @@ def fetch_monthly_kline(prefix, code, retries=2):
            f'?secid={secid}&fields1=f1,f2,f3,f4,f5,f6'
            f'&fields2=f51,f52,f53,f54,f55,f56,f57'
            f'&klt=103&fqt=1&end=20991231&lmt=800')
-    for attempt in range(retries):
+    r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
+    data = r.json()
+    kline_strs = (data.get('data') or {}).get('klines')
+    if not kline_strs or len(kline_strs) < 2:
+        return None
+
+    klines = []
+    for s in kline_strs:
+        parts = s.split(',')
+        if len(parts) >= 5:
+            klines.append(parts)
+
+    if len(klines) < 2:
+        return None
+
+    ipo_date = klines[0][0]
+    first_open = float(klines[0][1])
+
+    all_time_high = -999999
+    high_date = ''
+    all_time_low = 999999
+    low_date = ''
+    for k in klines:
         try:
-            r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
-            data = r.json()
-            kline_strs = (data.get('data') or {}).get('klines')
-            if not kline_strs or len(kline_strs) < 2:
-                return None
+            h = float(k[3])
+            l = float(k[4])
+            if h > all_time_high:
+                all_time_high = h
+                high_date = k[0]
+            if l < all_time_low:
+                all_time_low = l
+                low_date = k[0]
+        except (ValueError, IndexError):
+            continue
 
-            # Parse klines: "date,open,close,high,low,volume,turnover,..."
-            klines = []
-            for s in kline_strs:
-                parts = s.split(',')
-                if len(parts) >= 5:
-                    klines.append(parts)
+    ath_excl_current = -999999
+    ath_excl_date = ''
+    for k in klines[:-1]:
+        try:
+            h = float(k[3])
+            if h > ath_excl_current:
+                ath_excl_current = h
+                ath_excl_date = k[0]
+        except (ValueError, IndexError):
+            continue
 
-            if len(klines) < 2:
-                return None
-
-            ipo_date = klines[0][0]
-            first_open = float(klines[0][1])
-
-            all_time_high = -999999
-            high_date = ''
-            all_time_low = 999999
-            low_date = ''
-            for k in klines:
-                try:
-                    h = float(k[3])
-                    l = float(k[4])
-                    if h > all_time_high:
-                        all_time_high = h
-                        high_date = k[0]
-                    if l < all_time_low:
-                        all_time_low = l
-                        low_date = k[0]
-                except (ValueError, IndexError):
-                    continue
-
-            # ATH excluding current month (last bar)
-            ath_excl_current = -999999
-            ath_excl_date = ''
-            for k in klines[:-1]:
-                try:
-                    h = float(k[3])
-                    if h > ath_excl_current:
-                        ath_excl_current = h
-                        ath_excl_date = k[0]
-                except (ValueError, IndexError):
-                    continue
-
-            return {
-                'code': code,
-                'prefix': prefix,
-                'all_time_high': all_time_high,
-                'high_date': high_date,
-                'ath_excl_current_month': ath_excl_current,
-                'ath_excl_current_month_date': ath_excl_date,
-                'all_time_low': all_time_low,
-                'low_date': low_date,
-                'ipo_date': ipo_date,
-                'first_open': first_open,
-                'month_count': len(klines),
-            }
-        except Exception as e:
-            if attempt < retries - 1:
-                time.sleep(0.3)
-    return None
+    return {
+        'code': code,
+        'prefix': prefix,
+        'all_time_high': all_time_high,
+        'high_date': high_date,
+        'ath_excl_current_month': ath_excl_current,
+        'ath_excl_current_month_date': ath_excl_date,
+        'all_time_low': all_time_low,
+        'low_date': low_date,
+        'ipo_date': ipo_date,
+        'first_open': first_open,
+        'month_count': len(klines),
+    }
 
 
-def fetch_daily_kline(prefix, code, days=60, retries=2):
+@retry(retries=2, delay=0.3)
+def fetch_daily_kline(prefix, code, days=60):
     """获取日K线 (前复权)，返回与 tencent.fetch_daily_kline 相同结构的列表。
 
     Returns:
@@ -126,29 +119,20 @@ def fetch_daily_kline(prefix, code, days=60, retries=2):
            f'?secid={secid}&fields1=f1,f2,f3,f4,f5,f6'
            f'&fields2=f51,f52,f53,f54,f55,f56,f57'
            f'&klt=101&fqt=1&end=20991231&lmt={days}')
-    for attempt in range(retries):
-        try:
-            r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
-            data = r.json()
-            kline_strs = (data.get('data') or {}).get('klines')
-            if not kline_strs:
-                return None
-            # Convert to list-of-lists matching tencent format:
-            # [date, open, close, high, low, volume, turnover]
-            result = []
-            for s in kline_strs:
-                parts = s.split(',')
-                if len(parts) >= 6:
-                    result.append(parts[:7] if len(parts) >= 7 else parts)
-            return result if result else None
-        except Exception as e:
-            if attempt < retries - 1:
-                time.sleep(0.3)
-            else:
-                logger.warning(f"[EM] Daily kline failed for {prefix}{code}: {e}")
-    return None
+    r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
+    data = r.json()
+    kline_strs = (data.get('data') or {}).get('klines')
+    if not kline_strs:
+        return None
+    result = []
+    for s in kline_strs:
+        parts = s.split(',')
+        if len(parts) >= 6:
+            result.append(parts[:7] if len(parts) >= 7 else parts)
+    return result if result else None
 
 
+@retry(retries=1, delay=0.3)
 def _fetch_hfq_monthly(prefix, code):
     """获取月K线 (后复权)，返回 klines 列表或 None。"""
     secid = _to_secid(prefix, code)
@@ -156,21 +140,17 @@ def _fetch_hfq_monthly(prefix, code):
            f'?secid={secid}&fields1=f1,f2,f3,f4,f5,f6'
            f'&fields2=f51,f52,f53,f54,f55,f56,f57'
            f'&klt=103&fqt=2&end=20991231&lmt=800')
-    try:
-        r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
-        data = r.json()
-        kline_strs = (data.get('data') or {}).get('klines')
-        if not kline_strs or len(kline_strs) < 2:
-            return None
-        result = []
-        for s in kline_strs:
-            parts = s.split(',')
-            if len(parts) >= 5:
-                result.append(parts)
-        return result if len(result) >= 2 else None
-    except Exception as e:
-        logger.warning(f"[EM] hfq monthly fetch failed for {prefix}{code}: {e}")
+    r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
+    data = r.json()
+    kline_strs = (data.get('data') or {}).get('klines')
+    if not kline_strs or len(kline_strs) < 2:
         return None
+    result = []
+    for s in kline_strs:
+        parts = s.split(',')
+        if len(parts) >= 5:
+            result.append(parts)
+    return result if len(result) >= 2 else None
 
 
 def get_hfq_monthly(prefix, code):

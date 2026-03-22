@@ -6,9 +6,8 @@
 """
 
 import json
-import time
 
-from datasources import session, TIMEOUT, logger
+from datasources import session, TIMEOUT, logger, retry
 
 # Per-scan cache for hfq monthly klines
 _hfq_cache = {}
@@ -19,107 +18,90 @@ def clear_hfq_cache():
     _hfq_cache.clear()
 
 
-def fetch_monthly_kline(prefix, code, retries=2):
+@retry(retries=2, delay=0.3)
+def fetch_monthly_kline(prefix, code):
     """Fetch monthly kline for a stock (qfq).
     Returns dict with both full ATH and ATH excluding current month.
     """
     symbol = f'{prefix}{code}'
     url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},month,,,800,qfq'
-    for attempt in range(retries):
+    r = session.get(url, timeout=TIMEOUT)
+    data = json.loads(r.text)
+    stock_data = (data.get('data') or {}).get(symbol, {})
+    klines = stock_data.get('qfqmonth') or stock_data.get('month')
+    if not klines or len(klines) < 2:
+        return None
+
+    ipo_date = klines[0][0]
+    first_open = float(klines[0][1])
+
+    all_time_high = -999999
+    high_date = ''
+    all_time_low = 999999
+    low_date = ''
+    for k in klines:
         try:
-            r = session.get(url, timeout=TIMEOUT)
-            data = json.loads(r.text)
-            stock_data = (data.get('data') or {}).get(symbol, {})
-            klines = stock_data.get('qfqmonth') or stock_data.get('month')
-            if not klines or len(klines) < 2:
-                return None
+            h = float(k[3])
+            l = float(k[4])
+            if h > all_time_high:
+                all_time_high = h
+                high_date = k[0]
+            if l < all_time_low:
+                all_time_low = l
+                low_date = k[0]
+        except (ValueError, IndexError):
+            continue
 
-            ipo_date = klines[0][0]
-            first_open = float(klines[0][1])
+    ath_excl_current = -999999
+    ath_excl_date = ''
+    for k in klines[:-1]:
+        try:
+            h = float(k[3])
+            if h > ath_excl_current:
+                ath_excl_current = h
+                ath_excl_date = k[0]
+        except (ValueError, IndexError):
+            continue
 
-            # Scan all bars for full ATH and low
-            all_time_high = -999999
-            high_date = ''
-            all_time_low = 999999
-            low_date = ''
-            for k in klines:
-                try:
-                    h = float(k[3])
-                    l = float(k[4])
-                    if h > all_time_high:
-                        all_time_high = h
-                        high_date = k[0]
-                    if l < all_time_low:
-                        all_time_low = l
-                        low_date = k[0]
-                except (ValueError, IndexError):
-                    continue
-
-            # Scan excluding current month (last bar) for pre-month ATH
-            ath_excl_current = -999999
-            ath_excl_date = ''
-            for k in klines[:-1]:
-                try:
-                    h = float(k[3])
-                    if h > ath_excl_current:
-                        ath_excl_current = h
-                        ath_excl_date = k[0]
-                except (ValueError, IndexError):
-                    continue
-
-            return {
-                'code': code,
-                'prefix': prefix,
-                'all_time_high': all_time_high,
-                'high_date': high_date,
-                'ath_excl_current_month': ath_excl_current,
-                'ath_excl_current_month_date': ath_excl_date,
-                'all_time_low': all_time_low,
-                'low_date': low_date,
-                'ipo_date': ipo_date,
-                'first_open': first_open,
-                'month_count': len(klines)
-            }
-        except Exception as e:
-            if attempt < retries - 1:
-                time.sleep(0.3)
-    return None
+    return {
+        'code': code,
+        'prefix': prefix,
+        'all_time_high': all_time_high,
+        'high_date': high_date,
+        'ath_excl_current_month': ath_excl_current,
+        'ath_excl_current_month_date': ath_excl_date,
+        'all_time_low': all_time_low,
+        'low_date': low_date,
+        'ipo_date': ipo_date,
+        'first_open': first_open,
+        'month_count': len(klines)
+    }
 
 
-def fetch_daily_kline(prefix, code, days=60, retries=2):
+@retry(retries=2, delay=0.3)
+def fetch_daily_kline(prefix, code, days=60):
     """Fetch daily kline (qfq), return list of [date, open, close, high, low, volume, ...]"""
     symbol = f'{prefix}{code}'
     url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},day,,,{days},qfq'
-    for attempt in range(retries):
-        try:
-            r = session.get(url, timeout=TIMEOUT)
-            data = json.loads(r.text)
-            stock_data = (data.get('data') or {}).get(symbol, {})
-            klines = stock_data.get('qfqday') or stock_data.get('day')
-            return klines
-        except Exception as e:
-            if attempt < retries - 1:
-                time.sleep(0.3)
-            else:
-                logger.warning(f"Daily kline failed for {symbol}: {e}")
-    return None
+    r = session.get(url, timeout=TIMEOUT)
+    data = json.loads(r.text)
+    stock_data = (data.get('data') or {}).get(symbol, {})
+    klines = stock_data.get('qfqday') or stock_data.get('day')
+    return klines
 
 
+@retry(retries=1, delay=0.3)
 def _fetch_hfq_monthly(prefix, code):
     """Fetch hfq (backward-adjusted) monthly kline. Returns klines list or None."""
     symbol = f'{prefix}{code}'
     url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},month,,,800,hfq'
-    try:
-        r = session.get(url, timeout=TIMEOUT)
-        data = json.loads(r.text)
-        stock_data = (data.get('data') or {}).get(symbol, {})
-        klines = stock_data.get('hfqmonth') or stock_data.get('month')
-        if not klines or len(klines) < 2:
-            return None
-        return klines
-    except Exception as e:
-        print(f"  hfq fetch failed for {symbol}: {e}")
+    r = session.get(url, timeout=TIMEOUT)
+    data = json.loads(r.text)
+    stock_data = (data.get('data') or {}).get(symbol, {})
+    klines = stock_data.get('hfqmonth') or stock_data.get('month')
+    if not klines or len(klines) < 2:
         return None
+    return klines
 
 
 def _get_hfq_monthly(prefix, code):

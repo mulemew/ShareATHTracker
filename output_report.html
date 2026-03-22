@@ -212,11 +212,6 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
     </div>
     <div class="flex-shrink-0 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2" id="secondaryStats"></div>
     <div class="card p-3 flex-shrink-0" style="height:160px;margin-top:6px"><div id="sentimentLineChart" style="width:100%;height:100%"></div></div>
-    <div class="flex-shrink-0 flex items-center gap-3 mt-1">
-      <div class="w-1 h-5 rounded-full" style="background:linear-gradient(to bottom,var(--magenta),transparent)"></div>
-      <span class="text-sm font-semibold text-gray-400 tracking-wide">题材概念热力 · 板块分布</span>
-      <div class="flex-1 h-px bg-gradient-to-r from-purple-500/15 to-transparent ml-2"></div>
-    </div>
     <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-3 gap-3">
       <div class="card p-3 lg:col-span-2 flex"><div id="treemapChart" class="flex-1"></div></div>
       <div class="flex flex-col gap-3">
@@ -405,13 +400,15 @@ function renderKPI(){
 // ===== ECHARTS THEME =====
 const eTheme={backgroundColor:'transparent',textStyle:{fontFamily:'Inter,sans-serif',color:'#8888aa'},title:{textStyle:{color:'#e0e0ff',fontWeight:700,fontSize:15}},tooltip:{backgroundColor:'rgba(10,10,26,.95)',borderColor:'rgba(0,255,242,.2)',textStyle:{color:'#e0e0ff',fontFamily:'JetBrains Mono,monospace',fontSize:12}},legend:{textStyle:{color:'#8888aa'}},grid:{containLabel:true}};
 
-function initChart(id){const el=document.getElementById(id);if(!el)return null;const c=echarts.init(el,null,{renderer:'svg'});return c;}
+function initChart(id,opt){const el=document.getElementById(id);if(!el)return null;const c=echarts.init(el,null,Object.assign({renderer:'svg'},opt||{}));return c;}
 
 // ===== TREEMAP (Concept/Theme Distribution) =====
 function renderTreemap(){
-  const c=initChart('treemapChart');if(!c)return;
+  const c=initChart('treemapChart',{renderer:'canvas'});if(!c)return;
+  const ch=document.getElementById('treemapChart').clientHeight;
+  const barH=Math.max(Math.round(ch*0.03),8);
+  const barFS=Math.max(Math.round(barH*0.55),5);
   const conceptMap={};
-  // Also collect board codes for each concept (for BOARD_RANKS code lookup)
   const conceptCodeMap={};
   DATA.forEach(d=>{
     if(!d.concept)return;
@@ -419,39 +416,72 @@ function renderTreemap(){
     const codes=(d.concept_codes||'').split('/');
     tags.forEach((tag,i)=>{
       tag=tag.trim();if(!tag)return;
-      if(!conceptMap[tag])conceptMap[tag]={count:0,stockDetails:[],totalChg:0,totalScore:0};
-      conceptMap[tag].count++;
-      conceptMap[tag].stockDetails.push({name:d.name,chg:d.change_pct,score:d.strength_score});
-      conceptMap[tag].totalChg+=d.change_pct;
+      if(!conceptMap[tag])conceptMap[tag]={stocks:[],totalScore:0};
+      conceptMap[tag].stocks.push(d);
       conceptMap[tag].totalScore+=d.strength_score;
-      // Store first non-empty board code for this concept name
       if(!conceptCodeMap[tag]&&codes[i]&&codes[i]!=='')conceptCodeMap[tag]=codes[i];
     });
   });
-  function chgColor(avg){
-    if(avg>=0){const t=Math.min(avg/12,1);const r=Math.round(120+135*t);const g=Math.round(60*(1-t));return `rgb(${r},${g},${Math.round(30*(1-t))})`}
-    else{const t=Math.min(Math.abs(avg)/12,1);const g=Math.round(100+155*t);const r=Math.round(60*(1-t));return `rgb(${r},${g},${Math.round(30*(1-t))})`}
-  }
-  // Lookup helper: try concept name first, then board code
   function getBoardChg(tag){
     if(tag in BOARD_RANKS)return BOARD_RANKS[tag];
     const code=conceptCodeMap[tag];
     if(code&&code in BOARD_RANKS)return BOARD_RANKS[code];
     return null;
   }
+  // 涨跌幅决定颜色深浅：幅度越大颜色越亮，接近0则暗灰
+  function chgColor(chg){
+    const abs=Math.abs(chg);
+    const t=Math.min(abs/10,1);// 0~1, 10%封顶
+    if(chg>0.01){// red: 暗红 → 亮红
+      return `rgb(${Math.round(60+195*t)},${Math.round(30*(1-t))},${Math.round(30*(1-t))})`}
+    if(chg<-0.01){// green: 暗绿 → 亮绿
+      return `rgb(${Math.round(25*(1-t))},${Math.round(50+205*t)},${Math.round(35+30*t)})`}
+    return 'rgb(55,55,65)';// flat ≈ 0
+  }
   const treeData=Object.entries(conceptMap)
-    .filter(([,info])=>info.count>=2)
-    .sort((a,b)=>b[1].count-a[1].count)
+    .filter(([,info])=>info.stocks.length>=2)
+    .sort((a,b)=>b[1].stocks.length-a[1].stocks.length)
+    .slice(0,10)
     .map(([tag,info])=>{
-      const avgChg=+(info.totalChg/info.count).toFixed(2);
-      const avgScore=+(info.totalScore/info.count).toFixed(1);
-      // Look up board's own change_pct: by name or by code
+      const avgScore=+(info.totalScore/info.stocks.length).toFixed(1);
       const boardChg=getBoardChg(tag);
-      return {name:tag,value:info.count,avgChg,avgScore,boardChg,
-        stockDetails:info.stockDetails,
-        itemStyle:{color:chgColor(boardChg!==null?boardChg:avgChg)}}
+      const children=info.stocks.map(s=>({
+        name:s.name,value:Math.max(s.strength_score,5),
+        score:s.strength_score,chg:s.change_pct,mcap:s.market_cap,code:s.code,
+        itemStyle:{color:chgColor(s.change_pct),borderColor:'transparent'},
+        emphasis:{itemStyle:{borderColor:'rgba(255,215,0,.7)'}}
+      }));
+      var headerText=tag;
+      if(boardChg!=null)headerText+=(' '+(boardChg>=0?'+':'')+boardChg.toFixed(2)+'%');
+      headerText+=(' 新高'+info.stocks.length+'只 平均强度'+avgScore);
+      return {name:tag,value:children.reduce((a,c)=>a+c.value,0),avgScore,boardChg,
+        stockCount:info.stocks.length,children,
+        upperLabel:{show:true,formatter:function(){return headerText},color:'rgba(255,255,255,.8)',backgroundColor:boardChg!=null?chgColor(boardChg):'rgba(20,20,40,.95)'},
+        itemStyle:{borderColor:'transparent',color:boardChg!=null?chgColor(boardChg):'rgba(20,20,40,.95)'},
+        emphasis:{itemStyle:{borderColor:'rgba(255,215,0,.85)'},upperLabel:{color:'#111',backgroundColor:'rgba(255,215,0,.85)'}}}
     });
-  c.setOption({...eTheme,title:{text:'题材概念热力矩阵',subtext:'面积=新高股数量 · 颜色=板块涨跌幅（红涨绿跌）',left:'center',...eTheme.title,subtextStyle:{color:'#666'}},tooltip:{...eTheme.tooltip,formatter:p=>{const d=p.data;if(!d.stockDetails)return d.name;const bc=d.boardChg!==null?`<div>板块涨跌: <span style="color:${d.boardChg>=0?'#ff4444':'#00cc66'}">${d.boardChg>=0?'+':''}${d.boardChg}%</span></div>`:'';const list=d.stockDetails.map(s=>`<span style="color:${s.chg>=0?'#ff4444':'#00cc66'}">${s.name} ${s.chg>=0?'+':''}${s.chg.toFixed(2)}%</span> 强度:${s.score}`).join('<br>');return `<div style="font-size:14px;font-weight:700;margin-bottom:4px;color:${C.cyan}">${d.name}</div>${bc}<div>新高数量: <b>${d.value}</b>只 · 平均涨幅: <span style="color:${d.avgChg>=0?'#ff4444':'#00cc66'}">${d.avgChg>=0?'+':''}${d.avgChg}%</span></div><div style="margin-top:4px;font-size:11px;line-height:1.6">${list}</div>`}},series:[{type:'treemap',roam:false,nodeClick:false,width:'95%',height:'85%',top:55,breadcrumb:{show:false},data:treeData,label:{show:true,formatter:p=>{const v=p.data.boardChg!==null?p.data.boardChg:p.data.avgChg;return `${p.name}\n${v>=0?'+':''}${v}%`},fontSize:12,color:'#e0e0ff',fontWeight:600,lineHeight:18},itemStyle:{borderRadius:4,borderColor:'rgba(255,255,255,.15)',borderWidth:2,gapWidth:3},levels:[{itemStyle:{gapWidth:3,borderWidth:2}}]}]});
+  c.setOption({...eTheme,title:{text:'新高股所属概念热力矩阵',subtext:'方块大小=强度 · 红涨绿跌 · 幅度越大越亮',left:'center',...eTheme.title,subtextStyle:{color:'#666'}},tooltip:{...eTheme.tooltip,formatter:p=>{const d=p.data;if(d.children){const chgStr=d.boardChg!=null?((d.boardChg>=0?'+':'')+d.boardChg.toFixed(2)+'%'):'--';const chgClr=d.boardChg>=0?'#ff4444':'#00cc66';return `<div style="font-weight:700">${p.name}</div><div>涨跌: <span style="color:${chgClr}">${chgStr}</span></div><div>新高${d.stockCount}只 平均强度${d.avgScore}</div>`}const parent=(p.treePathInfo&&p.treePathInfo.length>=2)?p.treePathInfo[1].name:'';return `<div style="font-size:11px;color:#ffd700;margin-bottom:2px">${parent}</div><div style="font-weight:700">${d.name} <span style="color:#888">${d.code}</span></div><div>强度: <span style="color:${C.cyan};font-weight:700">${d.score}</span></div><div>涨跌: <span style="color:${d.chg>=0?'#ff4444':'#00cc66'}">${d.chg>=0?'+':''}${d.chg.toFixed(2)}%</span></div><div>市值: ${d.mcap}亿</div>`}},series:[{type:'treemap',roam:false,nodeClick:false,left:'2%',right:'2%',top:50,bottom:4,breadcrumb:{show:false},data:treeData,levels:[
+    {itemStyle:{gapWidth:0,borderWidth:2,borderColor:'transparent'},
+     upperLabel:{show:true,height:barH,fontSize:barFS,fontWeight:200,color:'rgba(255,255,255,.8)',padding:[0,0,0,2],overflow:'truncate',ellipsis:'..'},
+     emphasis:{upperLabel:{color:'#111'}}},
+    {itemStyle:{gapWidth:0,borderWidth:2,borderColor:'transparent',borderRadius:0},
+     label:{show:true,formatter:p=>{const s=p.data.chg>=0?'+':'';return `${p.name}\n${s}${p.data.chg.toFixed(2)}%`},fontSize:10,color:'#fff',fontWeight:600,lineHeight:14}}
+  ]}]});
+  // 纯ECharts事件：hover高亮整个分组
+  var _lastHLName='';
+  c.on('mouseover',function(p){
+    var cn='';
+    if(p.treePathInfo&&p.treePathInfo.length>=2)cn=p.treePathInfo[1].name;
+    else if(p.data&&p.data.children)cn=p.data.name||p.name;
+    if(cn===_lastHLName)return;
+    if(_lastHLName)c.dispatchAction({type:'downplay',seriesIndex:0,name:_lastHLName});
+    if(cn)c.dispatchAction({type:'highlight',seriesIndex:0,name:cn});
+    _lastHLName=cn;
+  });
+  c.on('mouseout',function(){
+    if(_lastHLName)c.dispatchAction({type:'downplay',seriesIndex:0,name:_lastHLName});
+    _lastHLName='';
+  });
   return c;
 }
 
@@ -495,18 +525,14 @@ function renderConceptBar(){
   return c;
 }
 
-// ===== BOARD PIE =====
+// ===== BOARD BAR (horizontal) =====
 function renderBoardPie(){
   const c=initChart('boardPieChart');if(!c)return;
   const boards={};DATA.forEach(d=>{boards[d.board]=(boards[d.board]||0)+1});
-  const pieData=Object.entries(boards).map(([k,v])=>({name:k,value:v}));
+  const barData=Object.entries(boards).sort((a,b)=>a[1]-b[1]);
   const colorMap={'主板':C.cyan,'创业板':C.mag,'科创板':C.purple};
-  // 根据数据量计算起始角度，让标签尽量分散到角落
-  // 3个扇区: 主板(大)放底部, 创业板/科创板(小)放左上右上
-  const total=pieData.reduce((a,d)=>a+d.value,0);
-  const mainPct=pieData.find(d=>d.name==='主板');
-  const startAngle=mainPct?90+Math.round((mainPct.value/total)*180):90;
-  c.setOption({...eTheme,title:{text:'板块分布',left:'center',top:2,...eTheme.title,textStyle:{...eTheme.title?.textStyle,fontSize:13}},tooltip:{...eTheme.tooltip,trigger:'item',formatter:'{b}: {c}只 ({d}%)'},legend:{show:false},series:[{type:'pie',radius:['30%','58%'],center:['50%','52%'],startAngle:startAngle,avoidLabelOverlap:true,itemStyle:{borderRadius:6,borderColor:'#0a0a1a',borderWidth:3},label:{show:true,position:'outside',color:'#ccc',fontSize:10,fontWeight:600,formatter:'{b} {c}只\n{d}%',lineHeight:14},labelLine:{show:true,length:6,length2:10,lineStyle:{color:'rgba(255,255,255,.25)'}},emphasis:{label:{fontSize:12,fontWeight:700},itemStyle:{shadowBlur:20,shadowColor:'rgba(0,255,242,.3)'}},data:pieData.map(d=>({...d,itemStyle:{color:colorMap[d.name]||C.cyan}}))}]});
+  const total=barData.reduce((a,d)=>a+d[1],0);
+  c.setOption({...eTheme,title:{text:'上市分布',left:'center',top:2,...eTheme.title,textStyle:{...eTheme.title?.textStyle,fontSize:13}},tooltip:{...eTheme.tooltip,trigger:'axis',axisPointer:{type:'shadow'},formatter:p=>{const d=p[0];return `<span style="font-weight:700">${d.name}</span>: ${d.value}只 (${(d.value/total*100).toFixed(1)}%)`}},grid:{left:65,right:50,top:32,bottom:8},xAxis:{type:'value',axisLabel:{color:'#666',fontSize:10},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}},axisLine:{lineStyle:{color:'rgba(255,255,255,.1)'}}},yAxis:{type:'category',data:barData.map(d=>d[0]),axisLabel:{color:'#ccc',fontSize:11,fontWeight:600},axisLine:{show:false},axisTick:{show:false}},series:[{type:'bar',data:barData.map(d=>({value:d[1],itemStyle:{color:new echarts.graphic.LinearGradient(0,0,1,0,[{offset:0,color:(colorMap[d[0]]||C.cyan)+'88'},{offset:1,color:colorMap[d[0]]||C.cyan}]),borderRadius:[0,4,4,0]}})),barWidth:18,label:{show:true,position:'right',formatter:p=>`${p.value}只 ${(p.value/total*100).toFixed(1)}%`,color:'#aaa',fontSize:10,fontFamily:'JetBrains Mono'}}]});
   return c;
 }
 
@@ -612,7 +638,7 @@ function renderSentimentLine(){
   const scores=data.map(d=>d.cycle_score??0);
   const phaseColors={'冰点':'#00bfff','退潮':'#8888aa','回暖':'#ffd700','高潮':'#ff4444'};
   // Mark areas for phase thresholds
-  c.setOption({...eTheme,title:{text:'情绪周期走势（近一月）',left:'center',top:2,...eTheme.title,textStyle:{...eTheme.title?.textStyle,fontSize:13}},tooltip:{...eTheme.tooltip,trigger:'axis',formatter:p=>{const d=data[p[0].dataIndex];const ph=d.cycle_phase||'-';const clr=phaseColors[ph]||'#aaa';return `<div style="font-size:12px"><b>${d.date}</b></div><div>得分: <span style="color:${clr};font-weight:700">${d.cycle_score??'-'}</span></div><div>阶段: <span style="color:${clr}">${ph}</span></div><div>涨停: ${d.limit_up||0}  跌停: ${d.limit_down||0}</div><div>涨跌比: ${(d.advance_decline_ratio||0).toFixed(2)}</div>`}},grid:{left:40,right:16,top:32,bottom:22},xAxis:{type:'category',data:dates,axisLabel:{color:'#666',fontSize:10},axisLine:{lineStyle:{color:'rgba(255,255,255,.08)'}},axisTick:{show:false}},yAxis:{type:'value',axisLabel:{color:'#555',fontSize:10},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}},axisLine:{show:false}},visualMap:{show:false,pieces:[{lt:-3,color:'#00bfff'},{gte:-3,lt:2,color:'#8888aa'},{gte:2,lt:7,color:'#ffd700'},{gte:7,color:'#ff4444'}]},series:[{type:'line',data:scores,smooth:0.3,symbol:'circle',symbolSize:6,lineStyle:{width:2.5},areaStyle:{color:new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(0,255,242,.15)'},{offset:1,color:'rgba(0,255,242,0)'}])},markLine:{silent:true,symbol:'none',lineStyle:{type:'dashed',width:1,opacity:.5},data:[{yAxis:7,label:{formatter:'高潮',color:'#ff4444',fontSize:9},lineStyle:{color:'rgba(255,68,68,.3)'}},{yAxis:2,label:{formatter:'回暖',color:'#ffd700',fontSize:9},lineStyle:{color:'rgba(255,215,0,.3)'}},{yAxis:-3,label:{formatter:'冰点',color:'#00bfff',fontSize:9},lineStyle:{color:'rgba(0,191,255,.3)'}}]}}]});
+  c.setOption({...eTheme,title:{text:'情绪周期走势（近一月）',left:'center',top:2,...eTheme.title,textStyle:{...eTheme.title?.textStyle,fontSize:13}},tooltip:{...eTheme.tooltip,trigger:'axis',formatter:p=>{const d=data[p[0].dataIndex];const ph=d.cycle_phase||'-';const clr=phaseColors[ph]||'#aaa';return `<div style="font-size:12px"><b>${d.date}</b></div><div>得分: <span style="color:${clr};font-weight:700">${d.cycle_score??'-'}</span></div><div>阶段: <span style="color:${clr}">${ph}</span></div><div>涨停: ${d.limit_up||0}  跌停: ${d.limit_down||0}</div><div>涨跌比: ${(d.advance_decline_ratio||0).toFixed(2)}</div>`}},grid:{left:40,right:42,top:32,bottom:22},xAxis:{type:'category',data:dates,axisLabel:{color:'#666',fontSize:10},axisLine:{lineStyle:{color:'rgba(255,255,255,.08)'}},axisTick:{show:false}},yAxis:{type:'value',axisLabel:{color:'#555',fontSize:10},splitLine:{lineStyle:{color:'rgba(255,255,255,.04)'}},axisLine:{show:false}},visualMap:{show:false,pieces:[{lt:-3,color:'#00bfff'},{gte:-3,lt:2,color:'#8888aa'},{gte:2,lt:7,color:'#ffd700'},{gte:7,color:'#ff4444'}]},series:[{type:'line',data:scores,smooth:0.3,symbol:'circle',symbolSize:6,lineStyle:{width:2.5},areaStyle:{color:new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(0,255,242,.15)'},{offset:1,color:'rgba(0,255,242,0)'}])},markLine:{silent:true,symbol:'none',lineStyle:{type:'dashed',width:1,opacity:.5},label:{position:'end',fontSize:9,fontWeight:600},data:[{yAxis:7,label:{formatter:'高潮',color:'#ff4444'},lineStyle:{color:'rgba(255,68,68,.3)'}},{yAxis:2,label:{formatter:'回暖',color:'#ffd700'},lineStyle:{color:'rgba(255,215,0,.3)'}},{yAxis:-0.5,label:{formatter:'退潮',color:'#8888aa'},lineStyle:{color:'rgba(136,136,170,.3)'}},{yAxis:-3,label:{formatter:'冰点',color:'#00bfff'},lineStyle:{color:'rgba(0,191,255,.3)'}}]}}]});
   return c;
 }
 

@@ -110,7 +110,7 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
         if code not in historical:
             continue
         hist = historical[code]
-        if hist.get('month_count', 0) < 4:
+        if hist.get('month_count', 0) < 6:
             continue
         today_high = rt.get('high', 0)
         if today_high <= 0:

@@ -29,6 +29,9 @@ logger = logging.getLogger('fetch_data')
 _DIR = os.path.dirname(os.path.abspath(__file__))
 CACHE_FILE = os.path.join(_DIR, 'historical_highs.json')
 RESULT_FILE = os.path.join(_DIR, 'new_high_stocks.json')
+SENTIMENT_HISTORY_FILE = os.path.join(_DIR, 'sentiment_history.json')
+
+_initialized = False  # Module-level flag: ensure_sentiment_history runs only once
 
 
 def _is_trading_session():
@@ -792,6 +795,73 @@ def detect_market_cycle(sentiment):
 
     return phase, desc
 
+
+def ensure_sentiment_history():
+    """初始化：加载情绪历史并回补缺失的交易日数据（仅首次调用执行）。
+
+    通过东方财富接口回补近30个交易日的涨停/跌停/炸板数据，
+    计算 cycle_score 和 broken_rate，写入 sentiment_history.json。
+    后续调用直接返回已加载的历史。
+    """
+    global _initialized
+    from datetime import date, timedelta
+
+    history = []
+    if os.path.exists(SENTIMENT_HISTORY_FILE):
+        try:
+            with open(SENTIMENT_HISTORY_FILE, 'r') as f:
+                history = json.load(f)
+        except Exception as e:
+            logger.warning(f"Failed to load sentiment history: {e}")
+            history = []
+
+    if not _initialized:
+        _initialized = True
+        existing_dates = {e['date'] for e in history}
+        backfill_count = 0
+        d = date.today() - timedelta(days=1)
+        end_d = date.today() - timedelta(days=45)  # ~30 trading days
+        while d > end_d:
+            if d.weekday() < 5:
+                d_iso = d.strftime('%Y-%m-%d')
+                d_em = d.strftime('%Y%m%d')
+                rec = next((e for e in history if e['date'] == d_iso), None)
+                needs_backfill = d_iso not in existing_dates or (rec and 'cycle_score' not in rec)
+                if needs_backfill:
+                    try:
+                        raw = aggregator.fetch_sentiment_for_date(d_em)
+                        if raw:
+                            lu, ld = raw['limit_up'], raw['limit_down']
+                            broken, clu = raw['broken_limit_up'], raw['consecutive_limit_up']
+                            total = lu + broken
+                            br = round(broken / total * 100, 1) if total > 0 else 0
+                            s = {'limit_up': lu, 'limit_down': ld, 'broken_limit_up': broken,
+                                 'broken_rate': br, 'consecutive_limit_up': clu}
+                            sc = detect_market_cycle_score(s)
+                            phase, _ = detect_market_cycle(s)
+                            entry = {'date': d_iso, 'cycle_phase': phase, 'cycle_score': sc,
+                                     'limit_up': lu, 'limit_down': ld, 'broken_limit_up': broken,
+                                     'broken_rate': br, 'consecutive_limit_up': clu}
+                            if rec:
+                                history = [e if e['date'] != d_iso else {**e, **entry} for e in history]
+                            else:
+                                history.append(entry)
+                                existing_dates.add(d_iso)
+                            backfill_count += 1
+                    except Exception as e:
+                        logger.warning(f"Backfill {d_iso} failed: {e}")
+            d -= timedelta(days=1)
+
+        if backfill_count:
+            history.sort(key=lambda x: x['date'])
+            history = history[-60:]
+            with open(SENTIMENT_HISTORY_FILE, 'w') as f:
+                json.dump(history, f, ensure_ascii=False, indent=2)
+            print(f"  Backfilled {backfill_count} historical sentiment records")
+
+    return history
+
+
 def main():
     print("=" * 60)
     print("A股历史新高股票筛选器")
@@ -804,60 +874,11 @@ def main():
     print("Fetching market sentiment...")
     sentiment = fetch_market_sentiment()
 
-    # Track consecutive ice days using history file
-    from datetime import date, timedelta
-    history_file = os.path.join(_DIR, 'sentiment_history.json')
+    # Load history (with auto-backfill on first run)
+    from datetime import date
+    history_file = SENTIMENT_HISTORY_FILE
     today_date = date.today().strftime('%Y-%m-%d')
-    history = []
-    if os.path.exists(history_file):
-        try:
-            with open(history_file, 'r') as f:
-                history = json.load(f)
-        except Exception as e:
-            logger.warning(f"Failed to load sentiment history: {e}")
-            history = []
-
-    # --- Auto-backfill missing dates (last 30 trading days, via EM) ---
-    existing_dates = {e['date'] for e in history}
-    backfill_count = 0
-    d = date.today() - timedelta(days=1)
-    end_d = date.today() - timedelta(days=45)  # ~30 trading days
-    while d > end_d:
-        if d.weekday() < 5:
-            d_iso = d.strftime('%Y-%m-%d')
-            d_em = d.strftime('%Y%m%d')
-            rec = next((e for e in history if e['date'] == d_iso), None)
-            needs_backfill = d_iso not in existing_dates or (rec and 'cycle_score' not in rec)
-            if needs_backfill:
-                try:
-                    raw = aggregator.fetch_sentiment_for_date(d_em)
-                    if raw:
-                        lu = raw['limit_up']
-                        ld = raw['limit_down']
-                        broken = raw['broken_limit_up']
-                        clu = raw['consecutive_limit_up']
-                        total = lu + broken
-                        br = round(broken / total * 100, 1) if total > 0 else 0
-                        s = {'limit_up': lu, 'limit_down': ld, 'broken_limit_up': broken,
-                             'broken_rate': br, 'consecutive_limit_up': clu}
-                        sc = detect_market_cycle_score(s)
-                        phase, _ = detect_market_cycle(s)
-                        entry = {'date': d_iso, 'cycle_phase': phase, 'cycle_score': sc,
-                                 'limit_up': lu, 'limit_down': ld, 'broken_limit_up': broken,
-                                 'broken_rate': br, 'consecutive_limit_up': clu}
-                        if rec:
-                            history = [e if e['date'] != d_iso else {**e, **entry} for e in history]
-                        else:
-                            history.append(entry)
-                            existing_dates.add(d_iso)
-                        backfill_count += 1
-                except Exception as e:
-                    logger.warning(f"Backfill {d_iso} failed: {e}")
-        d -= timedelta(days=1)
-    if backfill_count:
-        history.sort(key=lambda x: x['date'])
-        history = history[-60:]
-        print(f"  Backfilled {backfill_count} historical sentiment records")
+    history = ensure_sentiment_history()
 
     sentiment_is_empty = (sentiment['limit_up'] == 0 and sentiment['advance'] == 0
                           and sentiment['decline'] == 0)

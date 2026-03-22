@@ -9,9 +9,81 @@ fetch_data.py 只通过此模块访问数据，不直接调用任何具体数据
 
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 
-from datasources import MAX_WORKERS, logger
+from datasources import MAX_WORKERS, logger, session, TIMEOUT
 from datasources import BATCH_TIMEOUT_LARGE, BATCH_TIMEOUT_MEDIUM, BATCH_TIMEOUT_SMALL, BATCH_TIMEOUT_MINI
 from datasources import tencent, ths, eastmoney, easyquotation_ds
+
+
+# =====================================================================
+#  数据源连通性检查
+# =====================================================================
+
+def check_datasource_health():
+    """检查关键数据源的可达性，返回 {source: bool} 和统一的 is_trading_day 判断。
+
+    检测逻辑：
+      1. 东方财富 (上证指数日K) — 必须可达，同时用于判断交易日
+      2. 腾讯 (上证指数日K) — K线数据核心来源
+      3. 同花顺 (涨停池) — 情绪数据主源，不可达时降级到 EM
+
+    Returns:
+        (health_dict, is_trading_day, last_trade_date)
+        health_dict: {'eastmoney': bool, 'tencent': bool, 'ths': bool}
+        is_trading_day: bool — 今天是否为交易日
+        last_trade_date: str — 最近一个交易日日期 (YYYY-MM-DD)，用于统一引用
+    """
+    from datetime import date
+    today_str = date.today().strftime('%Y-%m-%d')
+    health = {'eastmoney': False, 'tencent': False, 'ths': False}
+    is_trading = False
+    last_trade_date = ''
+
+    # 1. 东方财富 — 同时判断交易日
+    try:
+        url = ("https://push2his.eastmoney.com/api/qt/stock/kline/get"
+               "?secid=1.000001&fields1=f1&fields2=f51&klt=101&fqt=0"
+               "&end=20991231&lmt=1")
+        r = session.get(url, timeout=TIMEOUT)
+        last_trade_date = r.json()["data"]["klines"][-1].split(",")[0]
+        is_trading = (last_trade_date == today_str)
+        health['eastmoney'] = True
+        logger.info(f"[health] 东方财富 OK, 最近交易日={last_trade_date}, 今日{'是' if is_trading else '非'}交易日")
+    except Exception as e:
+        logger.warning(f"[health] 东方财富不可达: {e}")
+
+    # 2. 腾讯 — 快速拉取上证指数日K验证
+    try:
+        ref = tencent.fetch_daily_kline('sh', '000001', days=1)
+        if ref and len(ref) > 0:
+            health['tencent'] = True
+            logger.info(f"[health] 腾讯 OK, 最近K线日期={ref[-1][0]}")
+        else:
+            logger.warning("[health] 腾讯返回空数据")
+    except Exception as e:
+        logger.warning(f"[health] 腾讯不可达: {e}")
+
+    # 3. 同花顺 — 尝试拉取涨停池
+    try:
+        count, _ = ths.fetch_limit_up_pool()
+        health['ths'] = True
+        logger.info(f"[health] 同花顺 OK, 涨停数={count}")
+    except Exception as e:
+        logger.warning(f"[health] 同花顺不可达: {e}")
+
+    # 周末快速判断 (EM 不可达时的后备)
+    if not health['eastmoney']:
+        weekday = date.today().weekday()
+        if weekday >= 5:
+            is_trading = False
+            logger.info(f"[health] EM不可达但今天是周末，判定非交易日")
+        else:
+            # EM 不可达且非周末 → 保守假定为交易日
+            is_trading = True
+            logger.warning("[health] EM不可达且非周末，保守假定交易日")
+
+    total_ok = sum(health.values())
+    logger.info(f"[health] 数据源检查完成: {total_ok}/3 可达, 交易日={is_trading}")
+    return health, is_trading, last_trade_date
 
 
 # =====================================================================
@@ -126,13 +198,15 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False):
     from datetime import date
     today_str = date.today().strftime('%Y-%m-%d')
 
+    # offline_mode 由调用方 (fetch_data.py) 基于 preflight 结果统一决定，
+    # 此处仅在 online 模式下做一次快速验证，避免盘前数据未更新的误判
     if not offline_mode:
         ref_klines = tencent.fetch_daily_kline('sh', '000001', days=5)
         if ref_klines and ref_klines[-1][0] < today_str:
             offline_mode = True
-            print(f"  Auto-detected offline: last kline date={ref_klines[-1][0]}, today={today_str}")
+            print(f"  Auto-corrected to offline: last kline date={ref_klines[-1][0]}, today={today_str}")
         elif not ref_klines:
-            print("  Warning: could not fetch reference kline for auto-detection")
+            print("  Warning: could not fetch reference kline for verification")
 
     def _verify_one(item):
         code, rt, hist = item

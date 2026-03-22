@@ -92,8 +92,8 @@ def _is_trading_day() -> bool:
         last_trade_date = r.json()["data"]["klines"][-1].split(",")[0]
         is_trading = (last_trade_date == today_str)
     except Exception as e:
-        log.warning(f"Trading day check failed: {e}, assuming yes")
-        is_trading = True
+        log.warning(f"Trading day check failed: {e}, defaulting to False (conservative)")
+        is_trading = False
 
     _trading_day_cache.update({"date": today_str, "is_trading": is_trading})
     return is_trading
@@ -248,7 +248,10 @@ scheduler = BackgroundScheduler(daemon=True)
 def _scheduled_scan():
     with _lock:
         initial_done = _state["initial_scan_done"]
-    if not _is_trading_window() and initial_done:
+    if initial_done and not _is_trading_day():
+        log.info("非交易日，跳过扫描")
+        return
+    if initial_done and not _is_trading_window():
         log.info("非交易时段，跳过扫描")
         return
     if not initial_done:

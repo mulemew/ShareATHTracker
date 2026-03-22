@@ -31,17 +31,43 @@ CACHE_FILE = os.path.join(_DIR, 'historical_highs.json')
 RESULT_FILE = os.path.join(_DIR, 'new_high_stocks.json')
 SENTIMENT_HISTORY_FILE = os.path.join(_DIR, 'sentiment_history.json')
 
-_initialized = False  # Module-level flag: ensure_sentiment_history runs only once
+_initialized = False          # 情绪回补仅首次成功后置 True
+_last_health = None           # 最近一次健康检查结果 (dict)
+_last_is_trading_day = None   # 最近一次交易日判断 (bool)
+_last_trade_date = ''         # 最近交易日日期 (YYYY-MM-DD)
 
 
-def _is_trading_session():
-    """Check if current time falls within A-share trading session."""
+def preflight_check():
+    """启动前检查数据源连通性，缓存交易日判断。
+
+    Returns:
+        (health, is_trading_day, last_trade_date)
+    """
+    global _last_health, _last_is_trading_day, _last_trade_date
+    health, is_td, ltd = aggregator.check_datasource_health()
+    _last_health = health
+    _last_is_trading_day = is_td
+    _last_trade_date = ltd
+
+    if not health['tencent']:
+        logger.error("[preflight] 腾讯数据源不可达，K线数据将无法获取！")
+    if not health['eastmoney']:
+        logger.error("[preflight] 东方财富不可达，涨跌家数/换手率/公告将缺失！")
+    if not health['ths']:
+        logger.warning("[preflight] 同花顺不可达，情绪数据将降级到东方财富")
+
+    return health, is_td, ltd
+
+
+def _is_in_trading_hours():
+    """判断当前是否在交易时段 (09:15 ~ 15:05 CST)。
+
+    仅判断时间窗口，不判断是否为交易日。
+    交易日判断统一使用 preflight_check 的结果。
+    """
     from datetime import datetime, timezone, timedelta, time as dt_time
     CST = timezone(timedelta(hours=8))
-    now = datetime.now(CST)
-    if now.weekday() >= 5:
-        return False
-    t = now.time()
+    t = datetime.now(CST).time()
     return dt_time(9, 15) <= t <= dt_time(15, 5)
 
 
@@ -816,9 +842,9 @@ def ensure_sentiment_history():
             history = []
 
     if not _initialized:
-        _initialized = True
         existing_dates = {e['date'] for e in history}
         backfill_count = 0
+        backfill_errors = 0
         d = date.today() - timedelta(days=1)
         end_d = date.today() - timedelta(days=45)  # ~30 trading days
         while d > end_d:
@@ -849,6 +875,7 @@ def ensure_sentiment_history():
                                 existing_dates.add(d_iso)
                             backfill_count += 1
                     except Exception as e:
+                        backfill_errors += 1
                         logger.warning(f"Backfill {d_iso} failed: {e}")
             d -= timedelta(days=1)
 
@@ -857,7 +884,14 @@ def ensure_sentiment_history():
             history = history[-60:]
             with open(SENTIMENT_HISTORY_FILE, 'w') as f:
                 json.dump(history, f, ensure_ascii=False, indent=2)
-            print(f"  Backfilled {backfill_count} historical sentiment records")
+            print(f"  Backfilled {backfill_count} historical sentiment records"
+                  f"{f' ({backfill_errors} errors)' if backfill_errors else ''}")
+
+        # 仅在回补无大面积失败时标记完成，否则下次启动仍会重试
+        if backfill_errors <= 3:
+            _initialized = True
+        else:
+            logger.warning(f"[backfill] {backfill_errors} errors, 下次启动将重试回补")
 
     return history
 
@@ -869,6 +903,25 @@ def main():
 
     # Clear per-scan hfq cache
     aggregator.clear_hfq_cache()
+
+    # Preflight: 数据源连通性检查 + 交易日判断
+    health, is_trading_day, last_trade_date = preflight_check()
+
+    if not health['tencent'] and not health['eastmoney']:
+        logger.error("核心数据源均不可达，跳过本轮扫描")
+        return
+
+    in_trading_hours = _is_in_trading_hours()
+    # 交易时段 = 交易日 + 在交易时间窗口内
+    is_live = is_trading_day and in_trading_hours
+    offline_mode = not is_live
+    if offline_mode:
+        if not is_trading_day:
+            print(f"*** 今日非交易日 (最近交易日: {last_trade_date})，使用历史数据 ***")
+        else:
+            print(f"*** 当前非交易时段，使用上一交易日数据 ***")
+    else:
+        print("交易时段，使用实时数据")
 
     # Step 0a: Fetch market sentiment
     print("Fetching market sentiment...")
@@ -948,12 +1001,7 @@ def main():
     # Step 2: Real-time data
     realtime = aggregator.get_realtime_data(stock_list)
 
-    trading_now = _is_trading_session()
-    offline_mode = not trading_now
-    if offline_mode:
-        print("*** Non-trading session detected: using last-trading-day fallback ***")
-    else:
-        print("Trading session active: using real-time data")
+    # offline_mode 已在 preflight 阶段统一计算
 
     # Step 3: Find new-high stocks
     new_highs = find_new_high_stocks(historical, realtime, stock_list, offline_mode=offline_mode)

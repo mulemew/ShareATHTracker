@@ -131,6 +131,29 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 }
 /* === PAGINATION === */
 .pagination-bar{display:flex;align-items:center;justify-content:space-between;flex-shrink:0;padding:8px 0 0;gap:8px;flex-wrap:wrap}
+/* === AMBUSH CARDS === */
+.ambush-card{background:linear-gradient(135deg,rgba(15,15,42,.95),rgba(20,20,56,.75));border:1px solid rgba(255,215,0,.12);border-radius:10px;padding:14px;transition:all .3s}
+.ambush-card:hover{border-color:rgba(255,215,0,.35);box-shadow:0 0 20px rgba(255,215,0,.1)}
+.ambush-card .ambush-header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.ambush-card .ambush-name{font-size:15px;font-weight:700;color:var(--gold)}
+.ambush-card .ambush-badge{font-family:'JetBrains Mono',monospace;font-size:11px;padding:2px 8px;border-radius:4px;font-weight:600}
+.ambush-badge.hot{background:rgba(255,68,68,.15);color:#ff4444;border:1px solid rgba(255,68,68,.2)}
+.ambush-badge.warm{background:rgba(255,215,0,.12);color:var(--gold);border:1px solid rgba(255,215,0,.2)}
+.ambush-badge.cool{background:rgba(0,255,242,.1);color:var(--cyan);border:1px solid rgba(0,255,242,.15)}
+.ambush-card .ambush-metrics{display:flex;gap:12px;margin-bottom:10px;font-size:11px;font-family:'JetBrains Mono',monospace}
+.ambush-card .ambush-metrics span{color:var(--text2)}
+.ambush-card .ambush-metrics em{font-style:normal;font-weight:600}
+.ambush-card .stock-row{display:flex;align-items:center;gap:8px;padding:4px 0;border-top:1px solid rgba(255,255,255,.04);font-size:12px}
+.ambush-card .stock-row:first-child{border-top:none}
+.ambush-card .stock-type{font-size:9px;padding:1px 5px;border-radius:3px;font-weight:600;letter-spacing:.3px;flex-shrink:0}
+.stock-type.t-both{background:rgba(255,68,68,.18);color:#ff6b6b}
+.stock-type.t-limit{background:rgba(255,0,255,.12);color:var(--magenta)}
+.stock-type.t-new{background:rgba(0,255,242,.1);color:var(--cyan)}
+.ambush-card .stock-name{flex:1;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ambush-card .stock-code{color:var(--text2);font-family:'JetBrains Mono',monospace;font-size:11px;flex-shrink:0}
+.ambush-card .stock-chg{font-family:'JetBrains Mono',monospace;font-weight:600;font-size:11px;flex-shrink:0;min-width:52px;text-align:right}
+.ambush-score-bar{height:3px;border-radius:2px;background:rgba(255,255,255,.06);overflow:hidden;margin-top:8px}
+.ambush-score-bar .fill{height:100%;border-radius:2px;transition:width .6s ease}
 .pagination-bar .page-info{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--text2)}
 .pagination-bar .page-btns{display:flex;align-items:center;gap:4px}
 .pagination-bar button{background:rgba(255,255,255,.05);border:1px solid rgba(0,255,242,.15);border-radius:6px;color:var(--text);font-family:'JetBrains Mono',monospace;font-size:12px;padding:4px 12px;cursor:pointer;transition:all .2s}
@@ -203,11 +226,27 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
     </div>
   </div>
 </div>
-<div class="fp-page-num">01 / 04</div>
+<div class="fp-page-num">01 / 05</div>
 </section>
 
-<!-- PAGE 2: MARKET CAP + CONCEPT BAR + STRENGTH + BUBBLE -->
-<section class="fp-section fp-mobile-scroll section" id="chartsPage2" data-page="2">
+<!-- PAGE 2: AMBUSH ROTATION -->
+<section class="fp-section fp-scroll section" id="ambushPage" data-page="2">
+<div class="fp-inner" style="padding-top:1.2rem;padding-bottom:1rem">
+  <div class="fp-title flex items-center gap-3" style="margin-bottom:0.5rem">
+    <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--gold),transparent)"></div>
+    <h2 class="text-2xl font-bold tracking-tight">轮动埋伏 · 蓄势待发</h2>
+    <div class="flex-1 h-px bg-gradient-to-r from-yellow-500/20 to-transparent ml-4"></div>
+  </div>
+  <div class="fp-body flex flex-col gap-3" style="min-height:0">
+    <div class="flex-shrink-0 flex items-center gap-4 text-xs text-gray-500 mono" id="ambushSummary"></div>
+    <div class="flex-1 min-h-0 overflow-y-auto industry-scroll" id="ambushContainer" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:12px;align-content:start"></div>
+  </div>
+</div>
+<div class="fp-page-num">02 / 05</div>
+</section>
+
+<!-- PAGE 3: MARKET CAP + CONCEPT BAR + STRENGTH + BUBBLE -->
+<section class="fp-section fp-mobile-scroll section" id="chartsPage2" data-page="3">
 <div class="fp-inner" style="padding-top:1.2rem;padding-bottom:1rem">
   <div class="fp-title flex items-center gap-3" style="margin-bottom:0.5rem">
     <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--green),transparent)"></div>
@@ -221,11 +260,11 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
     <div class="card p-3 flex"><div id="bubbleChart" class="flex-1"></div></div>
   </div>
 </div>
-<div class="fp-page-num">02 / 04</div>
+<div class="fp-page-num">03 / 05</div>
 </section>
 
-<!-- PAGE 3: GAIN COMPARE + TURNOVER + RADAR + RISK/REWARD -->
-<section class="fp-section fp-mobile-scroll section" id="chartsPage3" data-page="3">
+<!-- PAGE 4: GAIN COMPARE + TURNOVER + RADAR + RISK/REWARD -->
+<section class="fp-section fp-mobile-scroll section" id="chartsPage3" data-page="4">
 <div class="fp-inner" style="padding-top:1.2rem;padding-bottom:1rem">
   <div class="fp-title flex items-center gap-3" style="margin-bottom:0.5rem">
     <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--gold),transparent)"></div>
@@ -239,11 +278,11 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
     <div class="card p-3 flex"><div id="riskRewardChart" class="flex-1"></div></div>
   </div>
 </div>
-<div class="fp-page-num">03 / 04</div>
+<div class="fp-page-num">04 / 05</div>
 </section>
 
-<!-- PAGE 4: DATA TABLE -->
-<section class="fp-section fp-scroll section" id="tableSection" data-page="4">
+<!-- PAGE 5: DATA TABLE -->
+<section class="fp-section fp-scroll section" id="tableSection" data-page="5">
 <div class="fp-inner" style="padding-bottom:2rem">
   <div class="fp-title flex items-center gap-3">
     <div class="w-1 h-8 rounded-full" style="background:linear-gradient(to bottom,var(--cyan),transparent)"></div>
@@ -275,7 +314,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
   </div>
   <div style="flex-shrink:0;text-align:center;font-size:11px;color:rgba(255,255,255,.18);padding:12px 0 8px">报告仅供研究参考，不做任何投资建议</div>
 </div>
-<div class="fp-page-num">04 / 04</div>
+<div class="fp-page-num">05 / 05</div>
 </section>
 
 <!-- FOOTER (close track & wrapper) -->
@@ -285,9 +324,10 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 <nav class="fp-nav" id="fpNav">
   <div class="fp-dot active" data-idx="0" data-label="首页"></div>
   <div class="fp-dot" data-idx="1" data-label="概览"></div>
-  <div class="fp-dot" data-idx="2" data-label="分析"></div>
-  <div class="fp-dot" data-idx="3" data-label="矩阵"></div>
-  <div class="fp-dot" data-idx="4" data-label="数据"></div>
+  <div class="fp-dot" data-idx="2" data-label="埋伏"></div>
+  <div class="fp-dot" data-idx="3" data-label="分析"></div>
+  <div class="fp-dot" data-idx="4" data-label="矩阵"></div>
+  <div class="fp-dot" data-idx="5" data-label="数据"></div>
 </nav>
 <script>
 // ===== DATA (injected by generate_report.py) =====
@@ -719,6 +759,87 @@ function renderPagination(totalPages){
 }
 function gotoPage(p){currentPage=p;fillTable();}
 
+// ===== AMBUSH ROTATION =====
+function renderAmbushRotation(){
+  const concepts=SENTIMENT.persistent_hot_concepts||[];
+  if(!concepts.length){
+    const c=document.getElementById('ambushContainer');
+    if(c)c.innerHTML='<div style="color:var(--text2);text-align:center;padding:40px;font-size:14px">暂无持续热点板块数据</div>';
+    return;
+  }
+  // Compute ambush score: high persistence + weak today = good ambush
+  const candidates=concepts
+    .filter(c=>c.stocks&&c.stocks.length>0)
+    .map(c=>{
+      const persistence=c.score||0;
+      const rank=c.rank||1;
+      const chg=c.chg||0;
+      // rank_weakness: rank 1=0.07 (hot today), rank 15+=1.0 (not hot)
+      const rankW=Math.min(rank/15,1);
+      // chg_weakness: chg 3%+=0 (surging), chg 0%=1 (flat), chg <0=1 (falling)
+      const chgW=Math.max(0,Math.min(1,1-chg/3));
+      const todayWeak=rankW*0.5+chgW*0.5;
+      const ambush=Math.round(persistence*todayWeak*10)/10;
+      const nhCount=c.stocks.filter(s=>s.type==='new_high'||s.type==='both').length;
+      return {...c,ambush_score:ambush,new_high_count:nhCount};
+    })
+    .filter(c=>c.ambush_score>0)
+    .sort((a,b)=>b.ambush_score-a.ambush_score);
+
+  // Summary
+  const sumEl=document.getElementById('ambushSummary');
+  if(sumEl){
+    const strong=candidates.filter(c=>c.ambush_score>=40).length;
+    sumEl.innerHTML=`<span style="color:var(--gold)">◈</span> `
+      +`<span>发现 <em style="color:var(--gold);font-style:normal;font-weight:700">${candidates.length}</em> 个蓄势板块</span>`
+      +(strong?` <span style="margin-left:8px">其中 <em style="color:#ff4444;font-style:normal;font-weight:700">${strong}</em> 个高度蓄势</span>`:'')
+      +` <span style="margin-left:auto;color:var(--text2);font-size:10px">评分 = 持续强度 × 当日冷却度 · 分值越高越适合埋伏</span>`;
+  }
+
+  // Render cards
+  const container=document.getElementById('ambushContainer');
+  if(!container)return;
+  const maxScore=candidates.length?Math.max(...candidates.map(c=>c.ambush_score)):1;
+
+  container.innerHTML=candidates.map(c=>{
+    const level=c.ambush_score>=40?'hot':c.ambush_score>=20?'warm':'cool';
+    const levelText=c.ambush_score>=40?'高度蓄势':c.ambush_score>=20?'中度蓄势':'低度蓄势';
+    const chgColor=c.chg>=0?'#ff4444':'#00cc66';
+    const chgSign=c.chg>=0?'+':'';
+    const barPct=Math.round(c.ambush_score/maxScore*100);
+    const barColor=level==='hot'?'linear-gradient(90deg,#ff4444,#ff6b6b)':level==='warm'?'linear-gradient(90deg,#ffd700,#ffe066)':'linear-gradient(90deg,#00fff2,#66ffee)';
+
+    const typeLabel={'both':'涨停+新高','limit_up':'涨停','new_high':'新高'};
+    const typeClass={'both':'t-both','limit_up':'t-limit','new_high':'t-new'};
+    const stocksHtml=(c.stocks||[]).map(s=>{
+      const sc=s.change>=0?'#ff4444':'#00cc66';
+      const ss=s.change>=0?'+':'';
+      return `<div class="stock-row">`
+        +`<span class="stock-type ${typeClass[s.type]||'t-new'}">${typeLabel[s.type]||s.type}</span>`
+        +`<span class="stock-code">${s.code}</span>`
+        +`<span class="stock-name" title="${s.detail||''}">${s.name}</span>`
+        +`<span class="stock-chg" style="color:${sc}">${ss}${s.change.toFixed(2)}%</span>`
+        +`</div>`;
+    }).join('');
+
+    return `<div class="ambush-card">`
+      +`<div class="ambush-header">`
+        +`<span class="ambush-name">${c.name}</span>`
+        +`<span class="ambush-badge ${level}">${levelText}</span>`
+        +`<span class="mono" style="margin-left:auto;font-size:13px;font-weight:800;color:${level==='hot'?'#ff4444':level==='warm'?'var(--gold)':'var(--cyan)'}">${c.ambush_score.toFixed(1)}</span>`
+      +`</div>`
+      +`<div class="ambush-metrics">`
+        +`<span>持续 <em style="color:var(--gold)">${c.days||'-'}天</em></span>`
+        +`<span>今日排名 <em style="color:var(--text)">#${c.rank||'-'}</em></span>`
+        +`<span>今日涨幅 <em style="color:${chgColor}">${chgSign}${(c.chg||0).toFixed(2)}%</em></span>`
+        +`<span>新高票 <em style="color:var(--cyan)">${c.new_high_count}只</em></span>`
+      +`</div>`
+      +stocksHtml
+      +`<div class="ambush-score-bar"><div class="fill" style="width:${barPct}%;background:${barColor}"></div></div>`
+    +`</div>`;
+  }).join('');
+}
+
 // ===== CYCLE INDICATOR =====
 function renderCycleIndicator(){
   const phaseColors={'冰点':'#00bfff','退潮':'#8888aa','回暖':'#ffd700','高潮':'#ff4444'};
@@ -744,6 +865,9 @@ document.addEventListener('DOMContentLoaded',()=>{
   try{
     renderKPI();
   }catch(e){console.error('renderKPI failed:',e)}
+  try{
+    renderAmbushRotation();
+  }catch(e){console.error('renderAmbushRotation failed:',e)}
   try{
     charts=[renderTreemap(),renderBoardPie(),renderIndustryTopTable(),renderSentimentLine(),renderMcapDist(),renderConceptBar(),renderStrengthBar(),renderBubble(),renderGainCompare(),renderTurnoverScatter(),renderRadar(),renderRiskReward()].filter(Boolean);
   }catch(e){console.error('Chart render failed:',e)}

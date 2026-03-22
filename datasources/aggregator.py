@@ -467,64 +467,60 @@ def fetch_concept_heat():
     """获取 THS 概念板块热度排名。
 
     Returns:
-        (by_code, by_name, history_names, heat_history)
-        heat_history: {concept_name: [{'date','rank','lu','cn','days','chg'}, ...]}
+        (by_code, by_name, history_names)
+        每个概念的 info 中包含 days (THS接口直接返回的连续上榜天数) 和 rank。
     """
     return ths.fetch_concept_heat()
 
 
-def compute_persistent_hot_concepts(heat_history, top_n=10):
-    """从 heat_history 计算持续强势题材排名。
+def compute_persistent_hot_concepts(heat_by_name, top_n=10):
+    """基于 THS 接口返回的 days 字段计算持续强势题材排名。
+
+    THS block_top 接口每个概念自带 days (连续上榜天数)，无需自行拉取历史。
 
     评分逻辑:
-      - 出现天数 (freq): 在多少个交易日上榜，越多越强势
-      - 平均排名 (avg_rank): 排名越靠前分越高
-      - 平均涨停数 (avg_lu): 涨停数越多说明资金关注度越高
-      - 平均连板数 (avg_cn): 有连板说明资金持续性好
+      - 连续天数 (days): THS 统计的连续上榜天数，越长越强势
+      - 当前排名 (rank): 排名越靠前分越高
+      - 涨停数 (lu): 当日涨停数，资金关注度
+      - 连板数 (cn): 有连板说明资金持续性好
+
+    Args:
+        heat_by_name: fetch_concept_heat() 返回的 by_name dict
+        top_n: 返回前 N 个
 
     Returns:
         list of dict, 按持续强势分降序:
-        [{'name', 'freq', 'total_days', 'avg_rank', 'avg_lu', 'avg_cn',
-          'avg_chg', 'persistence_score', 'daily_detail'}, ...]
+        [{'name', 'days', 'rank', 'lu', 'cn', 'chg', 'persistence_score'}, ...]
     """
-    if not heat_history:
+    if not heat_by_name:
         return []
 
-    # 统计总交易日数 (所有概念的并集日期)
-    all_dates = set()
-    for records in heat_history.values():
-        for r in records:
-            all_dates.add(r['date'])
-    total_days = len(all_dates) or 1
-
     scored = []
-    for name, records in heat_history.items():
-        freq = len(records)
-        avg_rank = sum(r['rank'] for r in records) / freq
-        avg_lu = sum(r['lu'] for r in records) / freq
-        avg_cn = sum(r['cn'] for r in records) / freq
-        avg_chg = sum(r['chg'] for r in records) / freq
+    for name, info in heat_by_name.items():
+        days = info.get('days', 0)
+        rank = info.get('rank', 99)
+        lu = info.get('limit_up_num', 0)
+        cn = info.get('continuous_num', 0)
+        chg = info.get('change', 0)
 
-        # 持续强势分: 出现频率高 + 排名靠前 + 涨停多
-        freq_score = freq / total_days  # 0~1, 每天都出现=1
-        rank_score = max(0, 1 - (avg_rank - 1) / 30)  # 排名1=1.0, 排名30+=0
-        lu_score = min(avg_lu / 5, 1.0)  # 平均5只涨停=满分
-        cn_score = min(avg_cn / 3, 1.0)  # 平均3只连板=满分
+        # 持续强势分: 连续天数为主 + 排名靠前 + 涨停多 + 连板加分
+        days_score = min(days / 10, 1.0)      # 连续10天=满分
+        rank_score = max(0, 1 - (rank - 1) / 30)  # 排名1=1.0, 排名30+=0
+        lu_score = min(lu / 5, 1.0)           # 5只涨停=满分
+        cn_score = min(cn / 3, 1.0)           # 3只连板=满分
 
         persistence_score = round(
-            freq_score * 40 + rank_score * 25 + lu_score * 20 + cn_score * 15, 1
+            days_score * 40 + rank_score * 25 + lu_score * 20 + cn_score * 15, 1
         )
 
         scored.append({
             'name': name,
-            'freq': freq,
-            'total_days': total_days,
-            'avg_rank': round(avg_rank, 1),
-            'avg_lu': round(avg_lu, 1),
-            'avg_cn': round(avg_cn, 1),
-            'avg_chg': round(avg_chg, 2),
+            'days': days,
+            'rank': rank,
+            'lu': lu,
+            'cn': cn,
+            'chg': round(chg, 2),
             'persistence_score': persistence_score,
-            'daily_detail': sorted(records, key=lambda r: r['date']),
         })
 
     scored.sort(key=lambda x: x['persistence_score'], reverse=True)
@@ -539,6 +535,94 @@ def fetch_concept_board_rankings():
 def fetch_industry_ranking():
     """获取 THS 行业板块涨跌排名。"""
     return ths.fetch_industry_ranking()
+
+
+def build_concept_stock_map(persistent_concepts, heat_by_name, new_highs):
+    """为每个持续强势题材匹配核心强势票 (涨停股来自 block_top + 新高股)。
+
+    涨停股直接从 block_top 的 stock_list 取，无需额外 API 请求。
+
+    Args:
+        persistent_concepts: compute_persistent_hot_concepts() 的返回
+        heat_by_name: fetch_concept_heat() 返回的 by_name dict (含 stock_list)
+        new_highs: 当日新高股列表
+
+    Returns:
+        list of dict (与 persistent_concepts 同序):
+        [{'name', 'days', ..., 'stocks': [
+            {'code','name','type','change','detail'}, ...
+        ]}, ...]
+        type: 'both'=既涨停又新高, 'limit_up'=涨停, 'new_high'=新高
+    """
+    if not persistent_concepts:
+        return []
+
+    concept_names = {c['name'] for c in persistent_concepts}
+
+    # 1. 从 block_top 的 stock_list 提取涨停股，按概念分组
+    lu_by_concept = {}
+    for cname in concept_names:
+        info = heat_by_name.get(cname)
+        if info and info.get('stock_list'):
+            lu_by_concept[cname] = info['stock_list']
+
+    # 2. 新高股按概念分组
+    nh_by_concept = {}
+    for s in new_highs:
+        for tag in (s.get('concept', '') or '').split('/'):
+            tag = tag.strip()
+            if tag in concept_names:
+                if tag not in nh_by_concept:
+                    nh_by_concept[tag] = []
+                nh_by_concept[tag].append(s)
+
+    # 3. 合并
+    result = []
+    for c in persistent_concepts:
+        name = c['name']
+        lu_list = lu_by_concept.get(name, [])
+        nh_list = nh_by_concept.get(name, [])
+
+        lu_codes = {s['code'] for s in lu_list}
+        nh_codes = {s['code'] for s in nh_list}
+        both_codes = lu_codes & nh_codes
+
+        stocks = []
+        # 既涨停又新高 — 最强
+        for s in nh_list:
+            if s['code'] in both_codes:
+                lu_info = next((x for x in lu_list if x['code'] == s['code']), {})
+                stocks.append({
+                    'code': s['code'], 'name': s['name'], 'type': 'both',
+                    'change': s.get('change_pct', 0),
+                    'detail': f"涨停({lu_info.get('high_days','首板')}) + 创新高 强度{s.get('strength_score',0)}",
+                })
+        # 仅涨停
+        for s in lu_list:
+            if s['code'] not in both_codes:
+                stocks.append({
+                    'code': s['code'], 'name': s['name'], 'type': 'limit_up',
+                    'change': s.get('change', 0),
+                    'detail': f"涨停({s.get('high_days','首板')})",
+                })
+        # 仅新高
+        for s in nh_list:
+            if s['code'] not in both_codes:
+                stocks.append({
+                    'code': s['code'], 'name': s['name'], 'type': 'new_high',
+                    'change': s.get('change_pct', 0),
+                    'detail': f"创新高 强度{s.get('strength_score',0)}",
+                })
+
+        # 排序: both > limit_up > new_high, 同类按涨幅降序
+        type_order = {'both': 0, 'limit_up': 1, 'new_high': 2}
+        stocks.sort(key=lambda x: (type_order.get(x['type'], 9), -x['change']))
+
+        entry = dict(c)
+        entry['stocks'] = stocks
+        result.append(entry)
+
+    return result
 
 
 # =====================================================================

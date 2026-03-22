@@ -518,13 +518,13 @@ def assign_driving_concept(new_highs):
     print("Determining driving concept for each stock...")
 
     # --- Fetch THS concept heat rankings ---
-    heat_by_code, heat_by_name, heat_history_names, heat_history = aggregator.fetch_concept_heat()
+    heat_by_code, heat_by_name, heat_history_names = aggregator.fetch_concept_heat()
     max_heat = max((v['heat_score'] for v in heat_by_code.values()), default=1.0) or 1.0
 
-    # --- 计算持续强势题材 ---
-    persistent_concepts = aggregator.compute_persistent_hot_concepts(heat_history)
+    # --- 计算持续强势题材 (基于 THS 接口 days 字段) ---
+    persistent_concepts = aggregator.compute_persistent_hot_concepts(heat_by_name)
     if persistent_concepts:
-        top3 = ', '.join(f"{c['name']}({c['freq']}/{c['total_days']}天)" for c in persistent_concepts[:3])
+        top3 = ', '.join(f"{c['name']}(连续{c['days']}天)" for c in persistent_concepts[:3])
         print(f"  持续强势题材 TOP3: {top3}")
 
     # --- Build board rankings from THS data across all stocks ---
@@ -693,7 +693,7 @@ def assign_driving_concept(new_highs):
         if info['name']:
             industry_chg_map[info['name']] = round(info['chg'], 2)
 
-    return new_highs, board_ranks_by_name, hottest, persistent_concepts, industry_chg_map
+    return new_highs, board_ranks_by_name, hottest, persistent_concepts, industry_chg_map, heat_by_name
 def fetch_popularity(new_highs):
     """Attach popularity rankings from Eastmoney and THS."""
     em_data, ths_data = aggregator.fetch_popularity_batch(new_highs)
@@ -1088,18 +1088,24 @@ def main():
     new_highs = _apply_announcements(new_highs, ann_res)
 
     # Assign driving concept
-    new_highs, board_ranks, hottest, persistent_concepts, industry_chg_map = assign_driving_concept(new_highs)
+    new_highs, board_ranks, hottest, persistent_concepts, industry_chg_map, heat_by_name = assign_driving_concept(new_highs)
 
     # Update sentiment with hottest data
     sentiment.update(hottest)
     # 持续强势题材写入 sentiment (前端可用)
     if persistent_concepts:
+        # 匹配核心强势票 (涨停池 + 新高股)
+        concept_with_stocks = aggregator.build_concept_stock_map(persistent_concepts, heat_by_name, new_highs)
         sentiment['persistent_hot_concepts'] = [
-            {'name': c['name'], 'freq': c['freq'], 'total_days': c['total_days'],
-             'avg_rank': c['avg_rank'], 'avg_lu': c['avg_lu'], 'avg_cn': c['avg_cn'],
-             'avg_chg': c['avg_chg'], 'score': c['persistence_score']}
-            for c in persistent_concepts
+            {'name': c['name'], 'days': c['days'], 'rank': c['rank'],
+             'lu': c['lu'], 'cn': c['cn'], 'chg': c['chg'],
+             'score': c['persistence_score'],
+             'stocks': c.get('stocks', [])[:10]}  # 每个题材最多10只核心票
+            for c in concept_with_stocks
         ]
+        for c in concept_with_stocks[:3]:
+            stock_summary = ', '.join(f"{s['name']}({s['type']})" for s in c.get('stocks', [])[:5])
+            print(f"  [{c['name']}] 连续{c['days']}天 核心票: {stock_summary or '无'}")
     sentiment_file = os.path.join(_DIR, 'market_sentiment.json')
     with open(sentiment_file, 'w') as f:
         json.dump(sentiment, f, ensure_ascii=False, indent=2)

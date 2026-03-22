@@ -34,7 +34,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 .fp-dot::after{content:attr(data-label);position:absolute;right:20px;top:50%;transform:translateY(-50%);font-size:10px;letter-spacing:.5px;color:var(--text2);opacity:0;transition:opacity .2s;white-space:nowrap;pointer-events:none;font-family:'JetBrains Mono',monospace;background:rgba(10,10,26,.9);padding:2px 8px;border-radius:4px}
 .fp-dot:hover::after,.fp-dot.active::after{opacity:1}
 .fp-page-num{position:absolute;bottom:16px;right:40px;font-family:'JetBrains Mono',monospace;font-size:11px;color:rgba(255,255,255,.1);letter-spacing:2px}
-.quad-grid{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:0;position:relative;flex:1;min-height:0}
+.quad-grid{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:0;position:relative;flex:1;min-height:0;padding-bottom:1.2rem}
 .quad-grid::before,.quad-grid::after{content:'';position:absolute;z-index:2;pointer-events:none}
 .quad-grid::before{left:50%;top:8%;width:1px;height:84%;background:linear-gradient(to bottom,transparent,rgba(0,255,242,.12) 20%,rgba(0,255,242,.12) 80%,transparent)}
 .quad-grid::after{top:50%;left:8%;height:1px;width:84%;background:linear-gradient(to right,transparent,rgba(0,255,242,.12) 20%,rgba(0,255,242,.12) 80%,transparent)}
@@ -60,6 +60,11 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 .table-container::-webkit-scrollbar-thumb{background:rgba(0,255,242,.15);border-radius:3px}
 .table-container::-webkit-scrollbar-thumb:hover{background:rgba(0,255,242,.3)}
 .table-container::-webkit-scrollbar-corner{background:transparent}
+.industry-scroll{scrollbar-width:thin;scrollbar-color:rgba(0,255,242,.15) transparent}
+.industry-scroll::-webkit-scrollbar{width:5px}
+.industry-scroll::-webkit-scrollbar-track{background:transparent}
+.industry-scroll::-webkit-scrollbar-thumb{background:rgba(0,255,242,.15);border-radius:3px}
+.industry-scroll::-webkit-scrollbar-thumb:hover{background:rgba(0,255,242,.3)}
 .data-table{width:100%;border-collapse:separate;border-spacing:0}
 .data-table th{position:sticky;top:0;background:rgba(10,10,26,.95);backdrop-filter:blur(10px);padding:10px 12px;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--cyan);border-bottom:1px solid rgba(0,255,242,.2);cursor:pointer;white-space:nowrap;transition:all .2s}
 .data-table th:hover{color:var(--magenta);text-shadow:var(--glow-mag)}
@@ -192,7 +197,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
     <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-3 gap-3">
       <div class="card p-3 lg:col-span-2 flex"><div id="treemapChart" class="flex-1"></div></div>
       <div class="flex flex-col gap-3">
-        <div class="card p-3" style="height:45%"><div id="boardPieChart" style="width:100%;height:100%"></div></div>
+        <div class="card p-3" style="height:35%"><div id="boardPieChart" style="width:100%;height:100%"></div></div>
         <div class="card p-3 flex-1 overflow-hidden flex flex-col" id="industryTopTable"></div>
       </div>
     </div>
@@ -456,7 +461,12 @@ function renderBoardPie(){
   const boards={};DATA.forEach(d=>{boards[d.board]=(boards[d.board]||0)+1});
   const pieData=Object.entries(boards).map(([k,v])=>({name:k,value:v}));
   const colorMap={'主板':C.cyan,'创业板':C.mag,'科创板':C.purple};
-  c.setOption({...eTheme,title:{text:'板块分布',left:'center',...eTheme.title},tooltip:{...eTheme.tooltip,trigger:'item',formatter:'{b}: {c}只 ({d}%)'},legend:{show:false},series:[{type:'pie',radius:['38%','68%'],center:['50%','55%'],avoidLabelOverlap:true,itemStyle:{borderRadius:6,borderColor:'#0a0a1a',borderWidth:3},label:{show:true,position:'inside',color:'#fff',fontSize:11,fontWeight:700,formatter:'{b}\n{d}%',textShadowBlur:3,textShadowColor:'rgba(0,0,0,.6)'},emphasis:{label:{fontSize:13,fontWeight:700},itemStyle:{shadowBlur:20,shadowColor:'rgba(0,255,242,.3)'}},data:pieData.map(d=>({...d,itemStyle:{color:colorMap[d.name]||C.cyan}}))}]});
+  // 根据数据量计算起始角度，让标签尽量分散到角落
+  // 3个扇区: 主板(大)放底部, 创业板/科创板(小)放左上右上
+  const total=pieData.reduce((a,d)=>a+d.value,0);
+  const mainPct=pieData.find(d=>d.name==='主板');
+  const startAngle=mainPct?90+Math.round((mainPct.value/total)*180):90;
+  c.setOption({...eTheme,title:{text:'板块分布',left:'center',top:2,...eTheme.title,textStyle:{...eTheme.title?.textStyle,fontSize:13}},tooltip:{...eTheme.tooltip,trigger:'item',formatter:'{b}: {c}只 ({d}%)'},legend:{show:false},series:[{type:'pie',radius:['30%','58%'],center:['50%','52%'],startAngle:startAngle,avoidLabelOverlap:true,itemStyle:{borderRadius:6,borderColor:'#0a0a1a',borderWidth:3},label:{show:true,position:'outside',color:'#ccc',fontSize:10,fontWeight:600,formatter:'{b} {c}只\n{d}%',lineHeight:14},labelLine:{show:true,length:6,length2:10,lineStyle:{color:'rgba(255,255,255,.25)'}},emphasis:{label:{fontSize:12,fontWeight:700},itemStyle:{shadowBlur:20,shadowColor:'rgba(0,255,242,.3)'}},data:pieData.map(d=>({...d,itemStyle:{color:colorMap[d.name]||C.cyan}}))}]});
   return c;
 }
 
@@ -487,8 +497,8 @@ function renderIndustryTopTable(){
       <td style="padding:3px 6px;font-size:11px;font-family:'JetBrains Mono';color:${chgColor};text-align:right;white-space:nowrap">${chgStr}</td>
     </tr>`;
   }).join('');
-  el.innerHTML=`<div style="font-size:12px;font-weight:700;color:#8888aa;margin-bottom:4px">行业分布 (${sorted.length})</div>
-    <div style="overflow-y:auto;flex:1"><table style="width:100%;border-collapse:collapse">${rows}</table></div>`;
+  el.innerHTML=`<div style="font-size:12px;font-weight:700;color:#8888aa;margin-bottom:4px">新高行业分布 (${sorted.length})</div>
+    <div class="industry-scroll" style="overflow-y:auto;flex:1"><table style="width:100%;border-collapse:collapse">${rows}</table></div>`;
 }
 function renderStrengthBar(){
   const c=initChart('strengthBarChart');if(!c)return;

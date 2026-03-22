@@ -37,7 +37,8 @@ def check_datasource_health():
     """
     from datetime import date
     today_str = date.today().strftime('%Y-%m-%d')
-    health = {'eastmoney': False, 'tencent': False, 'ths': False}
+    health = {'em_kline': False, 'em_pool': False, 'em_market': False,
+              'tencent': False, 'ths': False}
     is_trading = False
     last_trade_date = ''
 
@@ -49,8 +50,8 @@ def check_datasource_health():
         r = session.get(url, timeout=TIMEOUT)
         last_trade_date = r.json()["data"]["klines"][-1].split(",")[0]
         is_trading = (last_trade_date == today_str)
-        health['eastmoney'] = True
-        logger.info(f"[health] 东方财富 OK, 最近交易日={last_trade_date}, "
+        health['em_kline'] = True
+        logger.info(f"[health] 东方财富K线 (push2his) OK, 最近交易日={last_trade_date}, "
                      f"今日{'是' if is_trading else '非'}交易日")
     except (RequestsConnectionError, ConnectionError, OSError) as e:
         logger.warning(f"[health] 东方财富网络不通 (push2his): {type(e).__name__}: {e}")
@@ -98,8 +99,41 @@ def check_datasource_health():
         # 网络不通 (ConnectionError, Timeout 等)
         logger.warning(f"[health] 同花顺网络不通: {type(e).__name__}: {e}")
 
-    # 周末快速判断 (EM 不可达时的后备)
-    if not health['eastmoney']:
+    # 4. 东方财富涨停池 (push2ex) — 独立于 push2his
+    try:
+        probe_pool_date = (last_trade_date or today_str).replace('-', '')
+        url = (f'https://push2ex.eastmoney.com/getTopicZTPool'
+               f'?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={probe_pool_date}')
+        r = session.get(url, timeout=TIMEOUT)
+        resp = r.json()
+        if resp.get('rc') is not None:
+            health['em_pool'] = True
+            pool = (resp.get('data') or {}).get('pool', [])
+            logger.info(f"[health] 东方财富涨停池 (push2ex) OK, rc={resp.get('rc')}, pool={len(pool)}只")
+        else:
+            logger.warning(f"[health] 东方财富涨停池 (push2ex) 返回异常: {resp}")
+    except Exception as e:
+        logger.warning(f"[health] 东方财富涨停池 (push2ex) 网络不通: {type(e).__name__}: {e}")
+
+    # 5. 东方财富涨跌家数 (push2) — 独立于 push2his
+    try:
+        url = ('https://push2.eastmoney.com/api/qt/clist/get'
+               '?pn=1&pz=1&po=1&np=1&fltt=2&invt=2&fid=f3'
+               '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f3')
+        r = session.get(url, timeout=TIMEOUT)
+        data = r.json()
+        if data.get('data') and data['data'].get('total', 0) > 0:
+            health['em_market'] = True
+            logger.info(f"[health] 东方财富行情 (push2) OK, total={data['data']['total']}")
+        else:
+            logger.info(f"[health] 东方财富行情 (push2) 返回空 — 非交易时段属正常现象")
+            # 非交易时段返回空不代表网络不通，标记为可达
+            health['em_market'] = True
+    except Exception as e:
+        logger.warning(f"[health] 东方财富行情 (push2) 网络不通: {type(e).__name__}: {e}")
+
+    # 周末快速判断 (EM K线不可达时的后备)
+    if not health['em_kline']:
         weekday = date.today().weekday()
         if weekday >= 5:
             is_trading = False
@@ -152,13 +186,13 @@ def check_datasource_health():
 
     # 生成面向业务层的降级摘要 (不暴露具体数据源名)
     warnings = []
-    if not health['eastmoney'] and not health['tencent']:
+    if not health['em_kline'] and not health['tencent']:
         warnings.append('K线核心数据源均不可达')
-    elif not health['eastmoney']:
+    elif not health['em_kline']:
         warnings.append('K线备用源不可达 (不影响核心数据)')
     elif not health['tencent']:
         warnings.append('K线主源不可达，将使用备用源')
-    if not health['ths'] and not health['eastmoney']:
+    if not health['ths'] and not health['em_pool']:
         warnings.append('情绪数据源均不可达')
     elif not health['ths']:
         warnings.append('情绪主源不可达，将使用备用源')
@@ -171,7 +205,7 @@ def check_datasource_health():
 def can_run_scan():
     """判断是否有足够的数据源支持一轮完整扫描 (至少需要一个K线源)。"""
     health = get_source_health()
-    return health.get('tencent', False) or health.get('eastmoney', False)
+    return health.get('tencent', False) or health.get('em_kline', False)
 
 
 # =====================================================================
@@ -199,8 +233,8 @@ def clear_hfq_cache():
 
 
 @datasource(
-    ('eastmoney', eastmoney.fetch_monthly_kline),
-    ('tencent',   tencent.fetch_monthly_kline),
+    ('em_kline', eastmoney.fetch_monthly_kline),
+    ('tencent',  tencent.fetch_monthly_kline),
 )
 def _fetch_monthly_kline(prefix, code):
     """月K线: EM优先，腾讯备用。全部失败返回 None。"""
@@ -208,8 +242,8 @@ def _fetch_monthly_kline(prefix, code):
 
 
 @datasource(
-    ('eastmoney', eastmoney.fetch_daily_kline),
-    ('tencent',   tencent.fetch_daily_kline),
+    ('em_kline', eastmoney.fetch_daily_kline),
+    ('tencent',  tencent.fetch_daily_kline),
 )
 def _fetch_daily_kline(prefix, code, days=60):
     """日K线: EM优先，腾讯备用。全部失败返回 None。"""
@@ -217,8 +251,8 @@ def _fetch_daily_kline(prefix, code, days=60):
 
 
 @datasource(
-    ('eastmoney', eastmoney.gain_from_low_hfq),
-    ('tencent',   tencent.gain_from_low_hfq),
+    ('em_kline', eastmoney.gain_from_low_hfq),
+    ('tencent',  tencent.gain_from_low_hfq),
 )
 def gain_from_low_hfq(prefix, code):
     """后复权计算距历史低点涨幅。"""
@@ -226,8 +260,8 @@ def gain_from_low_hfq(prefix, code):
 
 
 @datasource(
-    ('eastmoney', eastmoney.ipo_price_hfq),
-    ('tencent',   tencent.ipo_price_hfq),
+    ('em_kline', eastmoney.ipo_price_hfq),
+    ('tencent',  tencent.ipo_price_hfq),
 )
 def ipo_price_hfq(prefix, code):
     """后复权 IPO 价格。"""
@@ -592,7 +626,7 @@ def fetch_popularity_batch(stocks):
 
 @datasource(
     ('ths', ths.fetch_limit_up_pool),
-    (None, lambda: eastmoney.fetch_limit_up_pool_fallback(
+    ('em_pool', lambda: eastmoney.fetch_limit_up_pool_fallback(
         __import__('datetime').date.today().strftime('%Y%m%d'))),
 )
 def _fetch_limit_up():
@@ -602,7 +636,7 @@ def _fetch_limit_up():
 
 @datasource(
     ('ths', ths.fetch_limit_down_pool),
-    (None, lambda: eastmoney.fetch_limit_down_pool_fallback(
+    ('em_pool', lambda: eastmoney.fetch_limit_down_pool_fallback(
         __import__('datetime').date.today().strftime('%Y%m%d'))),
 )
 def _fetch_limit_down():
@@ -612,7 +646,7 @@ def _fetch_limit_down():
 
 @datasource(
     ('ths', ths.fetch_broken_pool),
-    (None, lambda: eastmoney.fetch_broken_pool_fallback(
+    ('em_pool', lambda: eastmoney.fetch_broken_pool_fallback(
         __import__('datetime').date.today().strftime('%Y%m%d'))),
 )
 def _fetch_broken_pool():
@@ -621,10 +655,10 @@ def _fetch_broken_pool():
 
 
 @datasource(
-    (None, eastmoney.fetch_advance_decline),
+    ('em_market', eastmoney.fetch_advance_decline),
 )
 def _fetch_advance_decline():
-    """涨跌家数 (仅EM，push2端点独立于push2his)。"""
+    """涨跌家数 (仅EM，push2端点)。"""
     return (0, 0, 0)
 
 
@@ -694,19 +728,19 @@ def can_backfill_sentiment():
     避免业务层直接引用具体数据源名称。
     """
     health = get_source_health()
-    return health.get('ths', False) or health.get('eastmoney', False)
+    return health.get('ths', False) or health.get('em_pool', False)
 
 
 @datasource(
-    (None, ths.fetch_sentiment_for_date),
-    (None, eastmoney.fetch_sentiment_for_date),
+    ('ths', ths.fetch_sentiment_for_date),
+    ('em_pool', eastmoney.fetch_sentiment_for_date),
 )
 def fetch_sentiment_for_date(date_str):
     """获取指定日期的涨停/跌停/炸板数据（THS优先，EM备用）。
 
-    health_key=None: 绕过健康检查始终尝试。
-    因为EM健康检查基于push2his(K线)，但情绪接口用push2ex，两者独立。
-    THS历史接口在非交易时段可能返回空但不代表真正不可达。
+    health_key 按域名粒度检查:
+    - ths: data.10jqka.com.cn
+    - em_pool: push2ex.eastmoney.com (独立于 push2his K线端点)
 
     Args:
         date_str: 日期字符串，格式 YYYYMMDD

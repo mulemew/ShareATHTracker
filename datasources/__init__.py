@@ -208,8 +208,15 @@ def retry(retries=2, delay=0.3, backoff=2, default=None):
 # =====================================================================
 
 # 数据源健康状态 (每轮扫描由 aggregator.check_datasource_health 更新)
+# 按域名/功能分组，粒度细于"整个数据源"，避免一个域名挂导致全部跳过
 # 默认 True (乐观): 首次 health check 之前所有源均可尝试
-_source_health = {'eastmoney': True, 'tencent': True, 'ths': True}
+_source_health = {
+    'em_kline':  True,   # push2his.eastmoney.com — K线
+    'em_pool':   True,   # push2ex.eastmoney.com  — 涨停/跌停/炸板池
+    'em_market': True,   # push2.eastmoney.com    — 涨跌家数/实时行情
+    'tencent':   True,   # web.ifzq.gtimg.cn      — K线
+    'ths':       True,   # data.10jqka.com.cn     — 涨停池/概念热度等
+}
 
 
 def set_source_health(health_dict):

@@ -464,8 +464,71 @@ def fetch_all_concepts_batch(stocks):
 
 
 def fetch_concept_heat():
-    """获取 THS 概念板块热度排名。"""
+    """获取 THS 概念板块热度排名。
+
+    Returns:
+        (by_code, by_name, history_names, heat_history)
+        heat_history: {concept_name: [{'date','rank','lu','cn','days','chg'}, ...]}
+    """
     return ths.fetch_concept_heat()
+
+
+def compute_persistent_hot_concepts(heat_history, top_n=10):
+    """从 heat_history 计算持续强势题材排名。
+
+    评分逻辑:
+      - 出现天数 (freq): 在多少个交易日上榜，越多越强势
+      - 平均排名 (avg_rank): 排名越靠前分越高
+      - 平均涨停数 (avg_lu): 涨停数越多说明资金关注度越高
+      - 平均连板数 (avg_cn): 有连板说明资金持续性好
+
+    Returns:
+        list of dict, 按持续强势分降序:
+        [{'name', 'freq', 'total_days', 'avg_rank', 'avg_lu', 'avg_cn',
+          'avg_chg', 'persistence_score', 'daily_detail'}, ...]
+    """
+    if not heat_history:
+        return []
+
+    # 统计总交易日数 (所有概念的并集日期)
+    all_dates = set()
+    for records in heat_history.values():
+        for r in records:
+            all_dates.add(r['date'])
+    total_days = len(all_dates) or 1
+
+    scored = []
+    for name, records in heat_history.items():
+        freq = len(records)
+        avg_rank = sum(r['rank'] for r in records) / freq
+        avg_lu = sum(r['lu'] for r in records) / freq
+        avg_cn = sum(r['cn'] for r in records) / freq
+        avg_chg = sum(r['chg'] for r in records) / freq
+
+        # 持续强势分: 出现频率高 + 排名靠前 + 涨停多
+        freq_score = freq / total_days  # 0~1, 每天都出现=1
+        rank_score = max(0, 1 - (avg_rank - 1) / 30)  # 排名1=1.0, 排名30+=0
+        lu_score = min(avg_lu / 5, 1.0)  # 平均5只涨停=满分
+        cn_score = min(avg_cn / 3, 1.0)  # 平均3只连板=满分
+
+        persistence_score = round(
+            freq_score * 40 + rank_score * 25 + lu_score * 20 + cn_score * 15, 1
+        )
+
+        scored.append({
+            'name': name,
+            'freq': freq,
+            'total_days': total_days,
+            'avg_rank': round(avg_rank, 1),
+            'avg_lu': round(avg_lu, 1),
+            'avg_cn': round(avg_cn, 1),
+            'avg_chg': round(avg_chg, 2),
+            'persistence_score': persistence_score,
+            'daily_detail': sorted(records, key=lambda r: r['date']),
+        })
+
+    scored.sort(key=lambda x: x['persistence_score'], reverse=True)
+    return scored[:top_n]
 
 
 def fetch_concept_board_rankings():

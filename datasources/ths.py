@@ -139,12 +139,34 @@ def fetch_stock_concepts(code):
 
 def fetch_concept_heat():
     """Fetch concept board heat rankings from THS limit-up data API.
-    Returns (by_code, by_name, history_names).
+    Returns (by_code, by_name, history_names, heat_history).
+
+    heat_history: dict  {concept_name: [{'date':str, 'rank':int, 'lu':int, 'cn':int, 'days':int, 'chg':float}, ...]}
+        记录每个概念过去 N 个交易日的上榜详情，用于计算持续强势分。
     """
     base_url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
     by_code = {}
     by_name = {}
     history_names = set()
+    heat_history = {}  # concept_name -> list of daily records
+
+    def _parse_boards(boards, date_label):
+        """解析板块数据，填充 history_names 和 heat_history。"""
+        for rank, b in enumerate(boards, 1):
+            name = b.get('name', '')
+            if not name:
+                continue
+            history_names.add(name)
+            if name not in heat_history:
+                heat_history[name] = []
+            heat_history[name].append({
+                'date': date_label,
+                'rank': rank,
+                'lu': b.get('limit_up_num', 0),
+                'cn': b.get('continuous_plate_num', 0),
+                'days': b.get('days', 0),
+                'chg': b.get('change', 0),
+            })
 
     # --- Fetch today's heat data ---
     try:
@@ -153,7 +175,7 @@ def fetch_concept_heat():
         boards = data.get('data', [])
         if not boards:
             print("  [WARN] THS concept heat: empty response")
-            return by_code, by_name, history_names
+            return by_code, by_name, history_names, heat_history
 
         for b in boards:
             code = str(b.get('code', ''))
@@ -172,7 +194,9 @@ def fetch_concept_heat():
                 by_code[code] = info
             if name:
                 by_name[name] = info
-                history_names.add(name)
+
+        from datetime import date
+        _parse_boards(boards, date.today().strftime('%Y%m%d'))
 
         print(f"  THS concept heat: {len(boards)} boards "
               f"(top: {boards[0]['name']} LU={boards[0]['limit_up_num']} "
@@ -180,7 +204,7 @@ def fetch_concept_heat():
     except Exception as e:
         print(f"  [WARN] THS concept heat fetch failed: {e}")
 
-    # --- Fetch last 10 trading days to build history union ---
+    # --- Fetch last 10 trading days to build history ---
     from datetime import date, timedelta
     today = date.today()
     fetched_days = 0
@@ -199,17 +223,14 @@ def fetch_concept_heat():
             data = r.json()
             boards = data.get('data', [])
             if boards:
-                for b in boards:
-                    name = b.get('name', '')
-                    if name:
-                        history_names.add(name)
+                _parse_boards(boards, date_str)
                 fetched_days += 1
         except Exception as e:
             logger.warning(f"THS heat history fetch failed for {date_str}: {e}")
         day_cursor -= timedelta(days=1)
 
     print(f"  THS heat history: {len(history_names)} unique concepts from {fetched_days}+1 days")
-    return by_code, by_name, history_names
+    return by_code, by_name, history_names, heat_history
 
 
 # --- Per-stock hot rank ---

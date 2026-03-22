@@ -204,6 +204,34 @@ def fetch_concept_heat():
     return by_code, by_name, history_names
 
 
+def fetch_hot_boards_for_date(date_str):
+    """获取指定历史日期的热门题材 top5 (THS block_top 接口)。
+
+    Args:
+        date_str: YYYYMMDD 格式日期
+    Returns:
+        list of {'name', 'chg', 'lu', 'cn', 'days'} top5 热门题材，失败返回 []
+    """
+    url = f'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS&date={date_str}'
+    try:
+        r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
+        boards = r.json().get('data', [])
+        if not boards:
+            return []
+        result = []
+        for b in boards[:5]:
+            result.append({
+                'name': b.get('name', ''),
+                'chg': round(b.get('change', 0), 2),
+                'lu': b.get('limit_up_num', 0),
+                'cn': b.get('continuous_plate_num', 0),
+                'days': b.get('days', 0),
+            })
+        return result
+    except Exception as e:
+        print(f"  [WARN] THS hot boards for {date_str} failed: {e}")
+        return []
+
 
 
 # --- Per-stock hot rank ---

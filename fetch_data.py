@@ -868,6 +868,7 @@ def ensure_sentiment_history():
                 d_compact = d.strftime('%Y%m%d')
                 rec = next((e for e in history if e['date'] == d_iso), None)
                 needs_backfill = d_iso not in existing_dates or (rec and 'cycle_score' not in rec)
+                needs_hot_boards = rec and 'hot_boards' not in rec and not needs_backfill
                 if needs_backfill:
                     try:
                         raw = aggregator.fetch_sentiment_for_date(d_compact)
@@ -883,6 +884,14 @@ def ensure_sentiment_history():
                             entry = {'date': d_iso, 'cycle_phase': phase, 'cycle_score': sc,
                                      'limit_up': lu, 'limit_down': ld, 'broken_limit_up': broken,
                                      'broken_rate': br, 'consecutive_limit_up': clu}
+                            # 尝试拉取当天热门题材 top5
+                            try:
+                                from datasources import ths as _ths
+                                hot = _ths.fetch_hot_boards_for_date(d_compact)
+                                if hot:
+                                    entry['hot_boards'] = hot
+                            except Exception:
+                                pass
                             if rec:
                                 history = [e if e['date'] != d_iso else {**e, **entry} for e in history]
                             else:
@@ -911,6 +920,24 @@ def ensure_sentiment_history():
             _initialized = True
         else:
             logger.warning(f"[backfill] {backfill_errors} errors, 下次启动将重试回补")
+
+        # 回补缺少 hot_boards 的历史记录
+        hot_backfill = 0
+        try:
+            from datasources import ths as _ths
+            for entry in history:
+                if 'hot_boards' not in entry:
+                    d_compact = entry['date'].replace('-', '')
+                    hot = _ths.fetch_hot_boards_for_date(d_compact)
+                    if hot:
+                        entry['hot_boards'] = hot
+                        hot_backfill += 1
+            if hot_backfill:
+                with open(SENTIMENT_HISTORY_FILE, 'w') as f:
+                    json.dump(history, f, ensure_ascii=False, indent=2)
+                print(f"  Backfilled hot_boards for {hot_backfill} historical records")
+        except Exception as e:
+            logger.warning(f"Hot boards backfill failed: {e}")
 
     return history
 
@@ -1122,6 +1149,21 @@ def main():
     with open(board_ranks_file, 'w') as f:
         json.dump(board_ranks_output, f, ensure_ascii=False, separators=(',', ':'))
     print(f"  Board rankings saved (THS): {len(board_ranks)} boards ({len(board_ranks_output)} keys incl. IDs)")
+
+    # Append top5 hot boards to today's sentiment_history entry
+    # 使用 heat_by_name (THS concept heat) 获取完整信息
+    heat_sorted = sorted(heat_by_name.values(), key=lambda x: x.get('heat_score', 0), reverse=True)[:5]
+    hot_boards = [{'name': h['name'], 'chg': round(h.get('change', 0), 2),
+                   'lu': h.get('limit_up_num', 0), 'cn': h.get('continuous_num', 0),
+                   'days': h.get('days', 0)} for h in heat_sorted]
+    if hot_boards and history:
+        for entry in reversed(history):
+            if entry.get('date') == today_date:
+                entry['hot_boards'] = hot_boards
+                break
+        with open(history_file, 'w') as f:
+            json.dump(history, f, ensure_ascii=False, indent=2)
+        print(f"  Hot boards top5 appended to sentiment_history for {today_date}")
 
     # Save industry index changes
     industry_chg_file = os.path.join(os.path.dirname(__file__), 'industry_chg.json')

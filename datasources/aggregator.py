@@ -581,39 +581,39 @@ def fetch_popularity_batch(stocks):
 
 @datasource(
     ('ths', ths.fetch_limit_up_pool),
-    ('eastmoney', lambda: eastmoney.fetch_limit_up_pool_fallback(
+    (None, lambda: eastmoney.fetch_limit_up_pool_fallback(
         __import__('datetime').date.today().strftime('%Y%m%d'))),
 )
 def _fetch_limit_up():
-    """涨停池: THS优先，EM备用。"""
+    """涨停池: THS优先，EM备用(push2ex，独立于push2his健康状态)。"""
     return (0, 0)
 
 
 @datasource(
     ('ths', ths.fetch_limit_down_pool),
-    ('eastmoney', lambda: eastmoney.fetch_limit_down_pool_fallback(
+    (None, lambda: eastmoney.fetch_limit_down_pool_fallback(
         __import__('datetime').date.today().strftime('%Y%m%d'))),
 )
 def _fetch_limit_down():
-    """跌停池: THS优先，EM备用。"""
+    """跌停池: THS优先，EM备用(push2ex)。"""
     return 0
 
 
 @datasource(
     ('ths', ths.fetch_broken_pool),
-    ('eastmoney', lambda: eastmoney.fetch_broken_pool_fallback(
+    (None, lambda: eastmoney.fetch_broken_pool_fallback(
         __import__('datetime').date.today().strftime('%Y%m%d'))),
 )
 def _fetch_broken_pool():
-    """炸板池: THS优先，EM备用。"""
+    """炸板池: THS优先，EM备用(push2ex)。"""
     return 0
 
 
 @datasource(
-    ('eastmoney', eastmoney.fetch_advance_decline),
+    (None, eastmoney.fetch_advance_decline),
 )
 def _fetch_advance_decline():
-    """涨跌家数 (仅EM)。"""
+    """涨跌家数 (仅EM，push2端点独立于push2his)。"""
     return (0, 0, 0)
 
 
@@ -687,11 +687,15 @@ def can_backfill_sentiment():
 
 
 @datasource(
-    ('ths',       ths.fetch_sentiment_for_date),
-    ('eastmoney', eastmoney.fetch_sentiment_for_date),
+    (None, ths.fetch_sentiment_for_date),
+    (None, eastmoney.fetch_sentiment_for_date),
 )
 def fetch_sentiment_for_date(date_str):
     """获取指定日期的涨停/跌停/炸板数据（THS优先，EM备用）。
+
+    health_key=None: 绕过健康检查始终尝试。
+    因为EM健康检查基于push2his(K线)，但情绪接口用push2ex，两者独立。
+    THS历史接口在非交易时段可能返回空但不代表真正不可达。
 
     Args:
         date_str: 日期字符串，格式 YYYYMMDD

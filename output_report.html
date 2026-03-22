@@ -306,6 +306,7 @@ function renderKPI(){
   const avgPullback=(DATA.reduce((a,d)=>a+d.pullback_pct,0)/DATA.length).toFixed(2);
   const avgGain924=(DATA.reduce((a,d)=>a+d.gain_since_924,0)/DATA.length).toFixed(1);
   const maxConsec=Math.max(...DATA.map(d=>d.consecutive_new_high_days));
+  const maxConsecStock=DATA.filter(d=>d.consecutive_new_high_days===maxConsec).sort((a,b)=>b.change_pct-a.change_pct)[0];
   const kpis=[
     {label:'创新高个股',value:DATA.length,unit:'只',color:C.cyan,icon:'◉'},
     {label:'平均强度评分',value:avgScore,unit:'/100',color:C.cyan,icon:'◈'},
@@ -334,7 +335,7 @@ function renderKPI(){
   const totalMcap=(DATA.reduce((a,d)=>a+d.market_cap,0)).toFixed(0);
 
   const sec=[
-    {label:'最多连续新高',value:maxConsec+'天',color:C.cyan},
+    {label:'最多连续新高',value:maxConsec+'天',color:C.cyan,tip:maxConsecStock?maxConsecStock.name+' ('+maxConsecStock.code+') '+(maxConsecStock.change_pct>=0?'+':'')+maxConsecStock.change_pct.toFixed(2)+'%':''},
     {label:'市场最热行业',value:SENTIMENT.market_hot_industry||'-',color:C.purple,tip:SENTIMENT.market_hot_industry_chg?'板块涨跌: '+(SENTIMENT.market_hot_industry_chg>=0?'+':'')+SENTIMENT.market_hot_industry_chg+'%':''},
     {label:'新高最热行业',value:SENTIMENT.ath_hot_industry||'-',color:C.cyan,tip:SENTIMENT.ath_hot_industry_cnt?SENTIMENT.ath_hot_industry_cnt+'只新高股':''},
     {label:'市场最热题材',value:SENTIMENT.market_hot_concept||'-',color:C.red,tip:SENTIMENT.market_hot_concept_chg?'板块涨跌: '+(SENTIMENT.market_hot_concept_chg>=0?'+':'')+SENTIMENT.market_hot_concept_chg+'%'+(SENTIMENT.market_hot_concept_lu_num?' · 涨停'+SENTIMENT.market_hot_concept_lu_num+'只':''):''},

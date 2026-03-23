@@ -17,7 +17,7 @@ from datasources import (
     set_source_health, get_source_health,
     BATCH_TIMEOUT_LARGE, BATCH_TIMEOUT_MEDIUM, BATCH_TIMEOUT_SMALL, BATCH_TIMEOUT_MINI,
 )
-from datasources import tencent, ths, ths_kline, eastmoney, easyquotation_ds, xueqiu, legu
+from datasources import tencent, ths, eastmoney, easyquotation_ds, xueqiu, legu
 
 
 # =====================================================================
@@ -45,7 +45,7 @@ def check_datasource_health():
 
     # 0. 同花顺K线 (d.10jqka.com.cn) — K线主源
     try:
-        ths_kl_test = ths_kline.fetch_monthly_kline('sh', '000001')
+        ths_kl_test = ths.fetch_monthly_kline('sh', '000001')
         if ths_kl_test and ths_kl_test.get('month_count', 0) > 0:
             health['ths_kline'] = True
             logger.info(f"[health] 同花顺K线 (d.10jqka) OK, 上证月K={ths_kl_test['month_count']}条")
@@ -263,13 +263,13 @@ def get_realtime_data(stock_list):
 
 def clear_hfq_cache():
     """清除后复权月 K 缓存，每轮扫描开始时调用。"""
-    ths_kline.clear_hfq_cache()
+    ths.clear_hfq_cache()
     tencent.clear_hfq_cache()
     eastmoney.clear_hfq_cache()
 
 
 @datasource(
-    ('ths_kline', ths_kline.fetch_monthly_kline),
+    ('ths_kline', ths.fetch_monthly_kline),
     ('em_kline',  eastmoney.fetch_monthly_kline),
     ('tencent',   tencent.fetch_monthly_kline),
 )
@@ -279,7 +279,7 @@ def _fetch_monthly_kline(prefix, code):
 
 
 @datasource(
-    ('ths_kline', ths_kline.fetch_daily_kline),
+    ('ths_kline', ths.fetch_daily_kline),
     ('em_kline',  eastmoney.fetch_daily_kline),
     ('tencent',   tencent.fetch_daily_kline),
 )
@@ -289,7 +289,7 @@ def _fetch_daily_kline(prefix, code, days=60):
 
 
 @datasource(
-    ('ths_kline', ths_kline.gain_from_low_hfq),
+    ('ths_kline', ths.gain_from_low_hfq),
     ('em_kline',  eastmoney.gain_from_low_hfq),
     ('tencent',   tencent.gain_from_low_hfq),
 )
@@ -299,7 +299,7 @@ def gain_from_low_hfq(prefix, code):
 
 
 @datasource(
-    ('ths_kline', ths_kline.ipo_price_hfq),
+    ('ths_kline', ths.ipo_price_hfq),
     ('em_kline',  eastmoney.ipo_price_hfq),
     ('tencent',   tencent.ipo_price_hfq),
 )

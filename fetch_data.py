@@ -96,6 +96,8 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
     Two-pass approach:
       Pass 1: Use cached ATH for quick filtering (candidates)
       Pass 2: Re-fetch monthly klines for candidates to verify & update cache
+    Returns:
+      (new_highs, daily_klines_cache) — daily_klines_cache 来自 verify 阶段，供后续直接使用
     """
     board_map = {c: b for _, c, b in stock_list}
     prefix_map = {c: p for p, c, _ in stock_list}
@@ -116,7 +118,7 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
             candidates.append((code, rt, hist))
 
     if not candidates:
-        return []
+        return [], {}
 
     # --- Pass 2: Re-fetch monthly + daily klines to verify ---
     print(f"  Pass 1: {len(candidates)} candidates from cache, verifying with fresh klines...")
@@ -126,7 +128,7 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
         with open(CACHE_FILE, 'r') as f:
             cached = json.load(f)
 
-    verified_results, offline_mode = aggregator.verify_candidates_batch(
+    verified_results, offline_mode, daily_klines_cache = aggregator.verify_candidates_batch(
         candidates, prefix_map, offline_mode,
     )
 
@@ -203,7 +205,7 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
         print(f"  Cache updated ({len(cached)} stocks)")
 
     print(f"  Pass 2: {len(new_highs)} verified new-high stocks")
-    return new_highs
+    return new_highs, daily_klines_cache
 def prefetch_daily_klines(new_highs, days=250):
     """Pre-fetch daily klines for all new-high stocks in parallel."""
     return aggregator.prefetch_daily_klines(new_highs, days)
@@ -1068,8 +1070,8 @@ def main():
 
     # offline_mode 已在 preflight 阶段统一计算
 
-    # Step 3: Find new-high stocks
-    new_highs = find_new_high_stocks(historical, realtime, stock_list, offline_mode=offline_mode)
+    # Step 3: Find new-high stocks (verify 阶段同时预取 250 天日K线)
+    new_highs, daily_klines_cache = find_new_high_stocks(historical, realtime, stock_list, offline_mode=offline_mode)
     print(f"\nFound {len(new_highs)} stocks hitting all-time highs today")
 
     if not new_highs:
@@ -1078,7 +1080,7 @@ def main():
             json.dump([], f)
         return
 
-    # Step 4: Pre-fetch daily klines
+    # Step 4: Set defaults & supplement daily klines for stocks missing from verify cache
     for s in new_highs:
         s.setdefault('industry', '')
         s.setdefault('concept', '')
@@ -1097,7 +1099,13 @@ def main():
         s.setdefault('xq_rank_change', 0)
         s.setdefault('popularity_rank', 0)
 
-    daily_klines_cache = prefetch_daily_klines(new_highs, days=250)
+    # 补取 verify 阶段未覆盖的股票日K线
+    missing = [s for s in new_highs if s['code'] not in daily_klines_cache]
+    if missing:
+        print(f"  Supplementing daily klines for {len(missing)} stocks not in verify cache...")
+        extra = prefetch_daily_klines(missing, days=250)
+        daily_klines_cache.update(extra)
+    print(f"  Daily klines ready for {len(daily_klines_cache)}/{len(new_highs)} stocks")
 
     # Step 4b: Extract 924 reference prices
     print("Extracting 924 bull market reference prices from cached klines...")
@@ -1189,16 +1197,18 @@ def main():
             json.dump(history, f, ensure_ascii=False, indent=2)
         print(f"  Hot boards top5 appended to sentiment_history for {today_date}")
 
-    # Save industry index changes
-    aggregator.supplement_industry_chg(industry_chg_map)
+    # Save industry index changes + Fetch popularity (parallel)
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    with _TPE(max_workers=2) as _pool:
+        _f_ind = _pool.submit(aggregator.supplement_industry_chg, industry_chg_map)
+        _f_pop = _pool.submit(fetch_popularity, new_highs)
+        _f_ind.result()  # supplement_industry_chg modifies industry_chg_map in place
+        new_highs = _f_pop.result()
 
     industry_chg_file = os.path.join(os.path.dirname(__file__), 'industry_chg.json')
     with open(industry_chg_file, 'w') as f:
         json.dump(industry_chg_map, f, ensure_ascii=False, separators=(',', ':'))
     print(f"  Industry index changes saved: {len(industry_chg_map)} industries")
-
-    # Step 11: Fetch popularity rankings
-    new_highs = fetch_popularity(new_highs)
 
     # Sort by strength score
     new_highs.sort(key=lambda x: x.get('strength_score', 0), reverse=True)

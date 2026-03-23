@@ -21,7 +21,7 @@ K线类型编码: 01=前复权日K, 02=后复权日K, 11=前复权周K, 12=后�
 import json
 import re
 
-from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, retry, BATCH_TIMEOUT_MEDIUM, BATCH_TIMEOUT_MINI
+from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, retry, BATCH_TIMEOUT
 
 # --- Headers ---
 THS_HEADERS = {
@@ -36,6 +36,18 @@ THS_HOT_HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
     'Referer': 'https://www.10jqka.com.cn/',
 }
+
+
+# Per-scan caches
+_block_top_cache = None        # block_top API 单轮缓存
+_industry_ranking_cache = None # 行业排名单轮缓存
+
+
+def clear_scan_cache():
+    """Clear per-scan caches. Call at the start of each scan."""
+    global _block_top_cache, _industry_ranking_cache
+    _block_top_cache = None
+    _industry_ranking_cache = None
 
 
 # =====================================================================
@@ -321,56 +333,74 @@ _init_blacklists()
 
 # --- Stock concepts/industry ---
 
+@retry(retries=2, delay=0.3, default=(None, None, [], {}, []))
 def fetch_stock_concepts(code):
     """Fetch industry & concept tags from THS for a single stock code.
     Returns (industry, concept_str, concept_codes, concept_chg_map, industry_codes).
     """
     url = f'https://d.10jqka.com.cn/v2/stockblock/hs_{code}/last.js'
+    r = session.get(url, timeout=TIMEOUT, headers=THS_HEADERS)
+    r.raise_for_status()
+    txt = r.text
     try:
-        r = session.get(url, timeout=TIMEOUT, headers=THS_HEADERS)
-        txt = r.text
         start = txt.index('(') + 1
         end = txt.rindex(')')
         data = json.loads(txt[start:end])
-
-        industries = []
-        concepts = []
-        concept_codes = []
-        concept_chg_map = {}
-
-        for item in data.get('items', []):
-            bid = item.get('id', 0)
-            name = item.get('name', '')
-            chg_str = item.get('199112', '')
-            if not name:
-                continue
-
-            prefix = str(bid)[:3]
-            chg = float(chg_str) if chg_str else None
-            concept_chg_map[str(bid)] = chg
-
-            if prefix in ('881', '884'):
-                if name not in BOARD_BLACKLIST and not any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
-                    industries.append((name, str(bid)))
-            elif prefix in ('885', '886'):
-                if name in BOARD_BLACKLIST:
-                    continue
-                if any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
-                    continue
-                concepts.append(name)
-                concept_codes.append(str(bid))
-
-        industries.sort(key=lambda x: (0 if x[1][:3] == '884' else 1))
-        industry = industries[0][0] if industries else ''
-        industry_codes = [ic[1] for ic in industries]
-        concept_str = '/'.join(concepts) if concepts else ''
-        return industry, concept_str, concept_codes, concept_chg_map, industry_codes
-    except Exception as e:
-        print(f"  [THS] Failed to fetch concepts for {code}: {e}")
+    except (ValueError, json.JSONDecodeError) as e:
+        logger.warning(f"[THS] Failed to parse concepts response for {code}: {e}")
         return None, None, [], {}, []
+
+    industries = []
+    concepts = []
+    concept_codes = []
+    concept_chg_map = {}
+
+    for item in data.get('items', []):
+        bid = item.get('id', 0)
+        name = item.get('name', '')
+        chg_str = item.get('199112', '')
+        if not name:
+            continue
+
+        prefix = str(bid)[:3]
+        chg = float(chg_str) if chg_str else None
+        concept_chg_map[str(bid)] = chg
+
+        if prefix in ('881', '884'):
+            if name not in BOARD_BLACKLIST and not any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
+                industries.append((name, str(bid)))
+        elif prefix in ('885', '886'):
+            if name in BOARD_BLACKLIST:
+                continue
+            if any(kw in name for kw in CONCEPT_BLACKLIST_KEYWORDS):
+                continue
+            concepts.append(name)
+            concept_codes.append(str(bid))
+
+    industries.sort(key=lambda x: (0 if x[1][:3] == '884' else 1))
+    industry = industries[0][0] if industries else ''
+    industry_codes = [ic[1] for ic in industries]
+    concept_str = '/'.join(concepts) if concepts else ''
+    return industry, concept_str, concept_codes, concept_chg_map, industry_codes
 
 
 # --- Concept heat ---
+
+def _get_block_top():
+    """获取 block_top 数据，单轮内缓存复用。"""
+    global _block_top_cache
+    if _block_top_cache is not None:
+        return _block_top_cache
+    try:
+        url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
+        r = session.get(url, timeout=TIMEOUT_LONG, headers=THS_DATA_HEADERS)
+        boards = r.json().get('data', [])
+        _block_top_cache = boards or []
+    except Exception as e:
+        logger.warning(f"[THS] block_top fetch failed: {e}")
+        _block_top_cache = []
+    return _block_top_cache
+
 
 def fetch_concept_heat():
     """Fetch concept board heat rankings from THS limit-up data API.
@@ -382,20 +412,17 @@ def fetch_concept_heat():
       - stock_list: 该板块下的涨停个股列表
         [{'code','name','change','high_days','reason_type','continue_num'}, ...]
     """
-    base_url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
     by_code = {}
     by_name = {}
     history_names = set()
 
-    # --- Fetch today's heat data ---
-    try:
-        r = session.get(base_url, timeout=TIMEOUT_LONG, headers=THS_DATA_HEADERS)
-        data = r.json()
-        boards = data.get('data', [])
-        if not boards:
-            print("  [WARN] THS concept heat: empty response")
-            return by_code, by_name, history_names
+    # --- Fetch today's heat data (cached) ---
+    boards = _get_block_top()
+    if not boards:
+        print("  [WARN] THS concept heat: empty response")
+        return by_code, by_name, history_names
 
+    try:
         for rank, b in enumerate(boards, 1):
             code = str(b.get('code', ''))
             name = b.get('name', '')
@@ -572,7 +599,7 @@ def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
             for code in codes
         }
         try:
-            for f in as_completed(futures, timeout=BATCH_TIMEOUT_MEDIUM):
+            for f in as_completed(futures, timeout=BATCH_TIMEOUT['medium']):
                 code = futures[f]
                 try:
                     res = f.result()
@@ -582,7 +609,7 @@ def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
                 except Exception as e:
                     logger.warning(f"THS stock rank failed for {code}: {e}")
         except TimeoutError:
-            print(f"  [WARN] THS popularity timeout ({BATCH_TIMEOUT_MEDIUM}s): {len(result)}/{len(codes)} fetched")
+            print(f"  [WARN] THS popularity timeout ({BATCH_TIMEOUT['medium']}s): {len(result)}/{len(codes)} fetched")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -609,9 +636,13 @@ THS_INDUSTRY_CODES = [
 
 
 def fetch_industry_ranking():
-    """Fetch all THS industry boards (881xxx) sorted by change_pct.
+    """Fetch all THS industry boards (881xxx) sorted by change_pct (cached per scan).
     Returns list of (code, name, change_pct) sorted descending.
     """
+    global _industry_ranking_cache
+    if _industry_ranking_cache is not None:
+        return _industry_ranking_cache
+
     from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 
     def _fetch_one(code):
@@ -638,7 +669,7 @@ def fetch_industry_ranking():
     with ThreadPoolExecutor(max_workers=15) as pool:
         futures = {pool.submit(_fetch_one, c): c for c in THS_INDUSTRY_CODES}
         try:
-            for f in as_completed(futures, timeout=BATCH_TIMEOUT_MINI):
+            for f in as_completed(futures, timeout=BATCH_TIMEOUT['mini']):
                 try:
                     r = f.result()
                     if r:
@@ -646,7 +677,7 @@ def fetch_industry_ranking():
                 except Exception as e:
                     logger.warning(f"THS industry fetch failed for {futures[f]}: {e}")
         except TimeoutError:
-            print(f"  [WARN] fetch_industry_ranking timeout ({BATCH_TIMEOUT_MINI}s): {len(results)}/{len(THS_INDUSTRY_CODES)} fetched")
+            print(f"  [WARN] fetch_industry_ranking timeout ({BATCH_TIMEOUT['mini']}s): {len(results)}/{len(THS_INDUSTRY_CODES)} fetched")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -656,6 +687,7 @@ def fetch_industry_ranking():
         print(f"  [THS] Top3: {results[0][1]}({results[0][2]:+.2f}%), "
               f"{results[1][1]}({results[1][2]:+.2f}%), "
               f"{results[2][1]}({results[2][2]:+.2f}%)")
+    _industry_ranking_cache = results
     return results
 
 
@@ -791,51 +823,41 @@ def fetch_sentiment_for_date(date_str):
 
 
 def fetch_top_heat_theme():
-    """Fetch top heat theme from THS block_top.
+    """Fetch top heat theme from THS block_top (cached).
     Returns dict with name, heat_score, detail or empty dict on failure.
     """
-    try:
-        url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
-        r = session.get(url, timeout=TIMEOUT_LONG, headers=THS_DATA_HEADERS)
-        heat_boards = r.json().get('data', [])
-        if heat_boards:
-            top = heat_boards[0]
-            lu = top.get('limit_up_num', 0)
-            cn = top.get('continuous_plate_num', 0)
-            days = top.get('days', 0)
-            heat_score = lu * 3 + cn * 5 + min(days, 10)
-            return {
-                'name': top.get('name', ''),
-                'heat_score': heat_score,
-                'detail': f"涨停{lu} 连板{cn} 持续{days}天",
-            }
-    except Exception as e:
-        print(f"  [WARN] Failed to fetch top heat theme: {e}")
+    heat_boards = _get_block_top()
+    if heat_boards:
+        top = heat_boards[0]
+        lu = top.get('limit_up_num', 0)
+        cn = top.get('continuous_plate_num', 0)
+        days = top.get('days', 0)
+        heat_score = lu * 3 + cn * 5 + min(days, 10)
+        return {
+            'name': top.get('name', ''),
+            'heat_score': heat_score,
+            'detail': f"涨停{lu} 连板{cn} 持续{days}天",
+        }
     return {}
 
 
 def fetch_market_hot_concept():
-    """Fetch market hottest concept from THS block_top.
+    """Fetch market hottest concept from THS block_top (cached).
     Returns (name, change_pct, limit_up_num) or (None, None, 0) on failure.
     """
-    try:
-        url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
-        r = session.get(url, timeout=TIMEOUT_LONG, headers=THS_DATA_HEADERS)
-        heat_boards = r.json().get('data', [])
-        if heat_boards:
-            concept_boards = [b for b in heat_boards
-                              if str(b.get('code', ''))[:3] in ('885', '886')]
-            if concept_boards:
-                top_by_chg = max(concept_boards, key=lambda b: b.get('change', -999))
-            else:
-                top_by_chg = max(heat_boards, key=lambda b: b.get('change', -999))
-            name = top_by_chg.get('name', '')
-            chg = round(top_by_chg.get('change', 0), 2)
-            lu_num = top_by_chg.get('limit_up_num', 0) or 0
-            print(f"  [THS] 市场最热题材: {name} ({chg:+.2f}%, 涨停{lu_num}只)")
-            return name, chg, lu_num
-    except Exception as e:
-        print(f"  [WARN] Failed to fetch market hottest concept: {e}")
+    heat_boards = _get_block_top()
+    if heat_boards:
+        concept_boards = [b for b in heat_boards
+                          if str(b.get('code', ''))[:3] in ('885', '886')]
+        if concept_boards:
+            top_by_chg = max(concept_boards, key=lambda b: b.get('change', -999))
+        else:
+            top_by_chg = max(heat_boards, key=lambda b: b.get('change', -999))
+        name = top_by_chg.get('name', '')
+        chg = round(top_by_chg.get('change', 0), 2)
+        lu_num = top_by_chg.get('limit_up_num', 0) or 0
+        print(f"  [THS] 市场最热题材: {name} ({chg:+.2f}%, 涨停{lu_num}只)")
+        return name, chg, lu_num
     return None, None, 0
 
 

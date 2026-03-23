@@ -9,7 +9,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
-from datasources import session, TIMEOUT_LONG, logger, BATCH_TIMEOUT_MEDIUM
+from datasources import session, TIMEOUT_LONG, logger, BATCH_TIMEOUT
 
 # --- Headers ---
 XQ_HEADERS = {
@@ -105,17 +105,17 @@ def fetch_popularity_for_stocks(codes):
         f_follow7d = pool.submit(_fetch_field, 'follow7d', 'xq_follow7d')
 
         try:
-            follow_data = f_follow.result(timeout=BATCH_TIMEOUT_MEDIUM)
+            follow_data = f_follow.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
             print(f"  [WARN] XQ follow fetch failed: {e}")
             follow_data = {}
         try:
-            tweet_data = f_tweet.result(timeout=BATCH_TIMEOUT_MEDIUM)
+            tweet_data = f_tweet.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
             print(f"  [WARN] XQ tweet fetch failed: {e}")
             tweet_data = {}
         try:
-            follow7d_data = f_follow7d.result(timeout=BATCH_TIMEOUT_MEDIUM)
+            follow7d_data = f_follow7d.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
             print(f"  [WARN] XQ follow7d fetch failed: {e}")
             follow7d_data = {}

@@ -97,8 +97,8 @@ def _is_trading_day() -> bool:
     except Exception as e:
         log.warning(f"Trading day check (EM) failed: {e}")
 
-    # Fallback to Tencent if EM failed
-    if is_trading is None:
+    # Fallback to Tencent if EM failed or said non-trading (二次确认)
+    if not is_trading:
         try:
             import json as _json
             url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000001,day,,,1,qfq'

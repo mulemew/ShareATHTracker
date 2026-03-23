@@ -114,8 +114,12 @@ def _is_trading_day() -> bool:
             log.warning(f"Trading day check (Tencent fallback) also failed: {e2}")
 
     if is_trading is None:
-        log.warning("Trading day check failed on all sources, defaulting to False (conservative)")
-        is_trading = False
+        # 接口都不通时，工作日默认当交易日（宁可多跑一次也不漏扫）
+        weekday = _now_cst().weekday()
+        fallback = weekday < 5  # 周一~周五
+        log.warning(f"Trading day check failed on all sources, "
+                    f"fallback to weekday check: {'交易日' if fallback else '周末'}")
+        is_trading = fallback
 
     _trading_day_cache.update({"date": today_str, "is_trading": is_trading})
     return is_trading

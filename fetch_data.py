@@ -710,16 +710,11 @@ def assign_driving_concept(new_highs):
           f"ATH concept={ath_hot_concept}({ath_hot_concept_cnt})")
 
     # Build industry index change map (name -> chg%)
-    # 同名行业 (884细分+881大类 都映射到 884 名), 优先取有实际涨跌幅 (非0) 的
     industry_chg_map = {}
     for _bid, info in ths_industry_pool.items():
         name = info['name']
-        if not name:
-            continue
-        chg = round(info['chg'], 2)
-        existing = industry_chg_map.get(name)
-        if existing is None or existing == 0.0:
-            industry_chg_map[name] = chg
+        if name:
+            industry_chg_map[name] = round(info['chg'], 2)
 
     return new_highs, board_ranks_by_name, hottest, persistent_concepts, industry_chg_map, heat_by_name
 def fetch_popularity(new_highs):

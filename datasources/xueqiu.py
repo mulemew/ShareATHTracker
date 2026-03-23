@@ -9,7 +9,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
-from datasources import session, TIMEOUT_LONG, logger, BATCH_TIMEOUT, classify_error, retry
+from datasources import session, TIMEOUT_LONG, logger, classify_error, retry
 
 # --- Headers ---
 XQ_HEADERS = {
@@ -24,6 +24,7 @@ XQ_HEADERS = {
 
 SCREENER_URL = 'https://xueqiu.com/service/v5/stock/screener/screen'
 PAGE_SIZE = 200
+XQ_FETCH_TIMEOUT = 30  # 雪球全量翻页(30页×3字段)实测需12-15s, 留足余量
 
 # 排名缓存文件 (用于计算排名变化)
 _CACHE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -109,17 +110,17 @@ def fetch_popularity_for_stocks(codes):
         f_follow7d = pool.submit(_fetch_field, 'follow7d', 'xq_follow7d')
 
         try:
-            follow_data = f_follow.result(timeout=BATCH_TIMEOUT['medium'])
+            follow_data = f_follow.result(timeout=XQ_FETCH_TIMEOUT)
         except Exception as e:
             logger.warning(f"[XQ] 关注数获取失败: {classify_error(e)}")
             follow_data = {}
         try:
-            tweet_data = f_tweet.result(timeout=BATCH_TIMEOUT['medium'])
+            tweet_data = f_tweet.result(timeout=XQ_FETCH_TIMEOUT)
         except Exception as e:
             logger.warning(f"[XQ] 讨论数获取失败: {classify_error(e)}")
             tweet_data = {}
         try:
-            follow7d_data = f_follow7d.result(timeout=BATCH_TIMEOUT['medium'])
+            follow7d_data = f_follow7d.result(timeout=XQ_FETCH_TIMEOUT)
         except Exception as e:
             logger.warning(f"[XQ] 周新增关注获取失败: {classify_error(e)}")
             follow7d_data = {}

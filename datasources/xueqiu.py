@@ -9,7 +9,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
-from datasources import session, TIMEOUT_LONG, logger, BATCH_TIMEOUT
+from datasources import session, TIMEOUT_LONG, logger, BATCH_TIMEOUT, classify_error
 
 # --- Headers ---
 XQ_HEADERS = {
@@ -107,17 +107,17 @@ def fetch_popularity_for_stocks(codes):
         try:
             follow_data = f_follow.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
-            print(f"  [WARN] XQ follow fetch failed: {e}")
+            logger.warning(f"[XQ] 关注数获取失败: {classify_error(e)}")
             follow_data = {}
         try:
             tweet_data = f_tweet.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
-            print(f"  [WARN] XQ tweet fetch failed: {e}")
+            logger.warning(f"[XQ] 讨论数获取失败: {classify_error(e)}")
             tweet_data = {}
         try:
             follow7d_data = f_follow7d.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
-            print(f"  [WARN] XQ follow7d fetch failed: {e}")
+            logger.warning(f"[XQ] 周新增关注获取失败: {classify_error(e)}")
             follow7d_data = {}
 
     # 按关注数降序排列，生成排名
@@ -152,8 +152,8 @@ def fetch_popularity_for_stocks(codes):
         matched[code] = info
 
     rank_changed = sum(1 for v in matched.values() if v['xq_rank_change'] != 0)
-    print(f"  [XQ] 热度匹配: {len(matched)}/{len(codes)} 只新高股 "
-          f"(follow={len(follow_data)}, tweet={len(tweet_data)}, "
-          f"follow7d={len(follow7d_data)}, 排名变化={rank_changed}只"
-          f"{'' if has_prev else ' [首次运行无历史]'})")
+    logger.info(f"[XQ] 热度匹配: {len(matched)}/{len(codes)} 只新高股 "
+                f"(follow={len(follow_data)}, tweet={len(tweet_data)}, "
+                f"follow7d={len(follow7d_data)}, 排名变化={rank_changed}只"
+                f"{'' if has_prev else ' [首次运行无历史]'})")
     return matched

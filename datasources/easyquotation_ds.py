@@ -8,6 +8,9 @@
 from requests.adapters import HTTPAdapter
 from easyquotation import helpers
 
+import logging
+_logger = logging.getLogger('datasources.easyquotation')
+
 from datasources import POOL_SIZE
 
 # Module-level cache for stock code updates
@@ -25,7 +28,7 @@ def get_all_codes():
         helpers.update_stock_codes()
         _last_code_update_date = today
     else:
-        print("  Stock codes already updated today, skipping.")
+        _logger.debug("股票代码今日已更新, 跳过")
     codes = helpers.get_stock_codes()
     result = []
     for c in codes:
@@ -45,7 +48,7 @@ def get_all_codes():
             # 北交所: 腾讯接口不支持大部分北交所股票的K线数据，跳过
             continue
         else:
-            print(f"  [WARN] 未识别的股票代码: {c}")
+            _logger.warning(f"未识别的股票代码: {c}")
     return result
 
 
@@ -59,7 +62,7 @@ def get_realtime_data(stock_list):
     q._session.mount("http://", _eq_adapter)
 
     codes = [c for _, c, _ in stock_list]
-    print(f"Fetching real-time data for {len(codes)} stocks...")
+    _logger.info(f"获取实时行情: {len(codes)}只")
     data = q.real(codes)
-    print(f"Got real-time data for {len(data)} stocks")
+    _logger.info(f"实时行情获取完成: {len(data)}只")
     return data

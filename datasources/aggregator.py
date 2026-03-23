@@ -14,7 +14,7 @@ from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from datasources import (
     MAX_WORKERS, logger, session, TIMEOUT, datasource,
-    set_source_health, get_source_health, BATCH_TIMEOUT,
+    set_source_health, get_source_health, BATCH_TIMEOUT, classify_error,
 )
 from datasources import tencent, ths, eastmoney, easyquotation_ds, xueqiu, legu
 
@@ -51,7 +51,7 @@ def check_datasource_health():
         else:
             logger.warning("[health] 同花顺K线 (d.10jqka) 返回空数据")
     except Exception as e:
-        logger.warning(f"[health] 同花顺K线 (d.10jqka) 不可达: {type(e).__name__}: {e}")
+        logger.warning(f"[health] 同花顺K线 (d.10jqka) 不可达: {classify_error(e)}")
 
     # 1. 东方财富 — 同时判断交易日
     try:
@@ -65,9 +65,9 @@ def check_datasource_health():
         logger.info(f"[health] 东方财富K线 (push2his) OK, 最近交易日={last_trade_date}, "
                      f"今日{'是' if is_trading else '非'}交易日")
     except (RequestsConnectionError, ConnectionError, OSError) as e:
-        logger.warning(f"[health] 东方财富网络不通 (push2his): {type(e).__name__}: {e}")
+        logger.warning(f"[health] 东方财富K线 (push2his) 不可达: {classify_error(e)}")
     except Exception as e:
-        logger.warning(f"[health] 东方财富接口异常: {type(e).__name__}: {e}")
+        logger.warning(f"[health] 东方财富K线 (push2his) 异常: {classify_error(e)}")
 
     # 2. 腾讯 — 快速拉取上证指数日K验证
     try:
@@ -81,7 +81,7 @@ def check_datasource_health():
         else:
             logger.warning("[health] 腾讯返回空数据")
     except Exception as e:
-        logger.warning(f"[health] 腾讯不可达: {e}")
+        logger.warning(f"[health] 腾讯不可达: {classify_error(e)}")
 
     # 3. 同花顺涨停池 (data.10jqka.com.cn)
     #    非交易日/盘前今日数据为空不代表不可达，用最近交易日探测
@@ -103,12 +103,12 @@ def check_datasource_health():
                 health['ths_pool'] = True  # 网络可达，只是非交易时段无数据
                 logger.info(f"[health] 同花顺涨停池网络可达但非交易时段无数据: {ve2}")
             except Exception as e2:
-                logger.warning(f"[health] 同花顺涨停池历史探测网络不通: {e2}")
+                logger.warning(f"[health] 同花顺涨停池历史探测失败: {classify_error(e2)}")
         else:
             logger.warning("[health] 同花顺涨停池数据为空且无历史日期可探测")
     except Exception as e:
         # 网络不通 (ConnectionError, Timeout 等)
-        logger.warning(f"[health] 同花顺涨停池 (data.10jqka) 网络不通: {type(e).__name__}: {e}")
+        logger.warning(f"[health] 同花顺涨停池 (data.10jqka) 不可达: {classify_error(e)}")
 
     # 3b. 同花顺概念/行业 (d.10jqka.com.cn)
     try:
@@ -116,7 +116,7 @@ def check_datasource_health():
         health['ths_concept'] = True
         logger.info(f"[health] 同花顺概念/行业 (d.10jqka) OK, 行业数={len(ranking) if ranking else 0}")
     except Exception as e:
-        logger.warning(f"[health] 同花顺概念/行业 (d.10jqka) 不可达: {type(e).__name__}: {e}")
+        logger.warning(f"[health] 同花顺概念/行业 (d.10jqka) 不可达: {classify_error(e)}")
 
     # 3c. 同花顺人气排名 (eq.10jqka.com.cn) — 轻量探测
     try:
@@ -128,7 +128,7 @@ def check_datasource_health():
         health['ths_rank'] = True
         logger.info("[health] 同花顺人气排名 (eq.10jqka) OK")
     except Exception as e:
-        logger.warning(f"[health] 同花顺人气排名 (eq.10jqka) 不可达: {type(e).__name__}: {e}")
+        logger.warning(f"[health] 同花顺人气排名 (eq.10jqka) 不可达: {classify_error(e)}")
 
     # 4. 东方财富涨停池 (push2ex) — 独立于 push2his
     try:
@@ -144,7 +144,7 @@ def check_datasource_health():
         else:
             logger.warning(f"[health] 东方财富涨停池 (push2ex) 返回异常: {resp}")
     except Exception as e:
-        logger.warning(f"[health] 东方财富涨停池 (push2ex) 网络不通: {type(e).__name__}: {e}")
+        logger.warning(f"[health] 东方财富涨停池 (push2ex) 不可达: {classify_error(e)}")
 
     # 5. 东方财富涨跌家数 (push2) — 独立于 push2his
     try:
@@ -157,11 +157,11 @@ def check_datasource_health():
             health['em_market'] = True
             logger.info(f"[health] 东方财富行情 (push2) OK, total={data['data']['total']}")
         else:
-            logger.info(f"[health] 东方财富行情 (push2) 返回空 — 非交易时段属正常现象")
+            logger.info("[health] 东方财富行情(push2): 接口返回空数据")
             # 非交易时段返回空不代表网络不通，标记为可达
             health['em_market'] = True
     except Exception as e:
-        logger.warning(f"[health] 东方财富行情 (push2) 网络不通: {type(e).__name__}: {e}")
+        logger.warning(f"[health] 东方财富行情 (push2) 不可达: {classify_error(e)}")
 
     # 周末快速判断 (EM K线不可达时的后备)
     if not health['em_kline']:
@@ -206,7 +206,7 @@ def check_datasource_health():
                             logger.info(f"[health] 新浪判断交易日: 最近日期={sina_date}, "
                                          f"今日{'是' if is_trading else '非'}交易日")
                 except Exception as e:
-                    logger.warning(f"[health] 新浪交易日判断也失败: {e}")
+                    logger.warning(f"[health] 新浪交易日判断也失败: {classify_error(e)}")
 
             if not determined:
                 is_trading = True
@@ -333,7 +333,7 @@ def fetch_monthly_klines_batch(to_fetch):
                 code, board = futures[future]
                 done += 1
                 if done % 200 == 0:
-                    print(f"  Progress: {done}/{total}")
+                    logger.info(f"月K进度: {done}/{total}")
                 try:
                     res = future.result()
                     if res:
@@ -342,8 +342,7 @@ def fetch_monthly_klines_batch(to_fetch):
                 except Exception as e:
                     logger.warning(f"Monthly kline failed for {code}: {e}")
         except TimeoutError:
-            print(f"  [WARN] fetch_monthly_klines_batch timeout ({BATCH_TIMEOUT['large']}s): "
-                  f"{done}/{total} completed")
+            logger.warning(f"月K批量获取超时({BATCH_TIMEOUT['large']}s): {done}/{total}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -363,7 +362,7 @@ def prefetch_daily_klines(stocks, days=250):
     Returns:
         {code: klines_list}
     """
-    print(f"Pre-fetching daily klines ({days} days) for {len(stocks)} stocks...")
+    logger.info(f"日K预取: {len(stocks)}只, {days}天")
     cache = {}
     with ThreadPoolExecutor(max_workers=20) as executor:
         futures = {
@@ -380,12 +379,11 @@ def prefetch_daily_klines(stocks, days=250):
                 except Exception as e:
                     logger.warning(f"Daily kline prefetch failed for {code}: {e}")
         except TimeoutError:
-            print(f"  [WARN] prefetch_daily_klines timeout ({BATCH_TIMEOUT['small']}s): "
-                  f"{len(cache)}/{len(stocks)} fetched")
+            logger.warning(f"日K预取超时({BATCH_TIMEOUT['small']}s): {len(cache)}/{len(stocks)}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
-    print(f"  Pre-fetched daily klines for {len(cache)}/{len(stocks)} stocks")
+    logger.info(f"日K预取完成: {len(cache)}/{len(stocks)}只")
     return cache
 
 
@@ -410,9 +408,9 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False, daily_kl
         ref_klines = _fetch_daily_kline('sh', '000001', days=5)
         if ref_klines and ref_klines[-1][0] < today_str:
             offline_mode = True
-            print(f"  Auto-corrected to offline: last kline date={ref_klines[-1][0]}, today={today_str}")
+            logger.info(f"自动切换离线模式: 最新K线={ref_klines[-1][0]}, 今日={today_str}")
         elif not ref_klines:
-            print("  Warning: could not fetch reference kline for verification")
+            logger.warning("无法获取参考K线用于离线判断")
 
     daily_klines_cache = {}
 
@@ -448,8 +446,7 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False, daily_kl
                 except Exception as e:
                     logger.warning(f"Verify candidate failed: {e}")
         except TimeoutError:
-            print(f"  [WARN] verify_candidates_batch timeout ({BATCH_TIMEOUT['medium']}s): "
-                  f"{len(results)}/{len(candidates)} verified")
+            logger.warning(f"候选验证超时({BATCH_TIMEOUT['medium']}s): {len(results)}/{len(candidates)}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -462,7 +459,7 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False, daily_kl
 
 def fetch_all_concepts_batch(stocks):
     """批量获取 THS 行业 & 概念标签。"""
-    print(f"Fetching industry/concept from THS for {len(stocks)} stocks...")
+    logger.info(f"获取行业/概念标签: {len(stocks)}只")
     results = {}
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = {
@@ -477,13 +474,12 @@ def fetch_all_concepts_batch(stocks):
                 except Exception as e:
                     logger.warning(f"THS concepts failed for {code}: {e}")
         except TimeoutError:
-            print(f"  [WARN] fetch_all_concepts_batch timeout ({BATCH_TIMEOUT['small']}s): "
-                  f"{len(results)}/{len(stocks)} fetched")
+            logger.warning(f"行业/概念获取超时({BATCH_TIMEOUT['small']}s): {len(results)}/{len(stocks)}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
     updated = sum(1 for v in results.values() if v[0] is not None)
-    print(f"  Updated industry/concept for {updated}/{len(stocks)} stocks")
+    logger.info(f"行业/概念更新: {updated}/{len(stocks)}只")
     return results
 
 
@@ -579,10 +575,10 @@ def supplement_industry_chg(industry_chg_map):
             elif name not in industry_chg_map:
                 industry_chg_map[name] = chg_pct
                 supplemented += 1
-        print(f"  Industry chg supplemented from ranking API: {supplemented} entries updated")
+        logger.info(f"行业涨跌幅补充: {supplemented}项")
         return supplemented
     except Exception as e:
-        print(f"  [WARN] Failed to supplement industry chg from ranking: {e}")
+        logger.warning(f"行业涨跌幅补充失败: {classify_error(e)}")
         return 0
 
 
@@ -680,7 +676,7 @@ def build_concept_stock_map(persistent_concepts, heat_by_name, new_highs):
 
 def fetch_free_float_turnover_batch(stocks):
     """批量获取实际换手率（自由流通股本口径）。"""
-    print(f"Fetching actual turnover (free-float) for {len(stocks)} stocks...")
+    logger.info(f"获取实际换手率: {len(stocks)}只")
     results = {}
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [executor.submit(eastmoney.fetch_free_float_turnover_for_stock, s) for s in stocks]
@@ -693,12 +689,11 @@ def fetch_free_float_turnover_batch(stocks):
                 except Exception as e:
                     logger.warning(f"EM turnover failed: {e}")
         except TimeoutError:
-            print(f"  [WARN] fetch_free_float_turnover_batch timeout ({BATCH_TIMEOUT['medium']}s): "
-                  f"{len(results)}/{len(stocks)} fetched")
+            logger.warning(f"换手率获取超时({BATCH_TIMEOUT['medium']}s): {len(results)}/{len(stocks)}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
-    print(f"  Updated actual turnover for {len(results)}/{len(stocks)} stocks")
+    logger.info(f"换手率更新: {len(results)}/{len(stocks)}只")
     return results
 
 
@@ -717,11 +712,10 @@ def fetch_announcements_batch(stocks, days=14):
     to_fetch = [s for s in stocks if s['code'] not in cached]
 
     if not to_fetch:
-        print(f"News/announcements: all {len(stocks)} stocks cached for today, skipping fetch")
+        logger.info(f"公告/新闻: 全部{len(stocks)}只已缓存, 跳过")
         return {s['code']: cached.get(s['code'], []) for s in stocks}
 
-    print(f"Fetching announcements + news ({start_date} ~ {today}) for {len(to_fetch)} stocks "
-          f"({len(stocks) - len(to_fetch)} cached)...")
+    logger.info(f"获取公告+新闻({start_date}~{today}): {len(to_fetch)}只 ({len(stocks)-len(to_fetch)}只已缓存)")
 
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [
@@ -737,8 +731,7 @@ def fetch_announcements_batch(stocks, days=14):
                     logger.warning(f"EM announcements failed: {e}")
         except TimeoutError:
             fetched = sum(1 for s in to_fetch if s['code'] in cached)
-            print(f"  [WARN] fetch_announcements_batch timeout ({BATCH_TIMEOUT['small']}s): "
-                  f"{fetched}/{len(to_fetch)} fetched")
+            logger.warning(f"公告获取超时({BATCH_TIMEOUT['small']}s): {fetched}/{len(to_fetch)}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -750,7 +743,7 @@ def fetch_announcements_batch(stocks, days=14):
         results[s['code']] = items
         if items:
             updated += 1
-    print(f"  Found news/announcements for {updated}/{len(stocks)} stocks")
+    logger.info(f"公告/新闻匹配: {updated}/{len(stocks)}只")
     return results
 
 
@@ -760,7 +753,7 @@ def fetch_announcements_batch(stocks, days=14):
 
 def fetch_enrichment_parallel(stocks, ann_days=14):
     """并行获取概念、换手率、公告三类数据。"""
-    print("Fetching concepts, turnover, announcements in parallel...")
+    logger.info("并行获取: 概念标签 + 换手率 + 公告新闻")
     with ThreadPoolExecutor(max_workers=3) as executor:
         f_concepts = executor.submit(fetch_all_concepts_batch, stocks)
         f_turnover = executor.submit(fetch_free_float_turnover_batch, stocks)
@@ -769,17 +762,17 @@ def fetch_enrichment_parallel(stocks, ann_days=14):
         try:
             concepts_result = f_concepts.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
-            print(f"  [WARN] Concepts batch failed/timeout: {e}")
+            logger.warning(f"概念标签批量失败: {classify_error(e)}")
             concepts_result = {}
         try:
             turnover_result = f_turnover.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
-            print(f"  [WARN] Turnover batch failed/timeout: {e}")
+            logger.warning(f"换手率批量失败: {classify_error(e)}")
             turnover_result = {}
         try:
             announcements_result = f_ann.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
-            print(f"  [WARN] Announcements batch failed/timeout: {e}")
+            logger.warning(f"公告批量失败: {classify_error(e)}")
             announcements_result = {}
 
     return concepts_result, turnover_result, announcements_result
@@ -791,7 +784,7 @@ def fetch_enrichment_parallel(stocks, ann_days=14):
 
 def fetch_popularity_batch(stocks):
     """批量获取人气排名：东方财富逐只 + 同花顺逐只 + 雪球关注排行，三源并行。"""
-    print("Fetching popularity rankings ...")
+    logger.info("获取人气排名: EM + THS + 雪球")
     codes = [s['code'] for s in stocks]
     stock_pairs = [(s['prefix'], s['code']) for s in stocks]
 
@@ -817,8 +810,7 @@ def fetch_popularity_batch(stocks):
                         except Exception as e:
                             logger.warning(f"EM stock rank failed for {code}: {e}")
                 except TimeoutError:
-                    print(f"  [WARN] EM popularity timeout ({BATCH_TIMEOUT['small']}s): "
-                          f"{len(result)}/{len(stock_pairs)} fetched")
+                    logger.warning(f"EM人气排名超时({BATCH_TIMEOUT['small']}s): {len(result)}/{len(stock_pairs)}完成")
                     for f in futures:
                         if not f.done():
                             f.cancel()
@@ -830,20 +822,20 @@ def fetch_popularity_batch(stocks):
         try:
             em_data = f_em.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
-            print(f"  [WARN] EM popularity batch failed/timeout: {e}")
+            logger.warning(f"EM人气排名失败: {classify_error(e)}")
             em_data = {}
         try:
             ths_data = f_ths.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
-            print(f"  [WARN] THS popularity batch failed/timeout: {e}")
+            logger.warning(f"THS人气排名失败: {classify_error(e)}")
             ths_data = {}
         try:
             xq_data = f_xq.result(timeout=BATCH_TIMEOUT['medium'])
         except Exception as e:
-            print(f"  [WARN] XQ popularity batch failed/timeout: {e}")
+            logger.warning(f"雪球人气排名失败: {classify_error(e)}")
             xq_data = {}
 
-    print(f"  Eastmoney: {len(em_data)}, THS: {len(ths_data)}, Xueqiu: {len(xq_data)} stocks")
+    logger.info(f"人气排名结果: EM={len(em_data)}, THS={len(ths_data)}, 雪球={len(xq_data)}")
     return em_data, ths_data, xq_data
 
 
@@ -964,10 +956,10 @@ def fetch_market_sentiment_data():
                 sentiment['market_hot_concept_by_chg_lead_stock'] = top_info.get('lead_stock', '')
                 sentiment['market_hot_concept_by_chg_lead_code'] = top_info.get('lead_code', '')
                 sentiment['market_hot_concept_by_chg_lead_chg'] = top_info.get('lead_chg')
-            print(f"  [THS] 概念涨幅第一: {top_concept[1]} ({top_concept[2]:+.2f}%)"
+            logger.info(f"[THS] 概念涨幅第一: {top_concept[1]} ({top_concept[2]:+.2f}%)"
                   f"{' · 领涨: ' + top_info.get('lead_stock','') if top_info.get('lead_stock') else ''}")
     except Exception as e:
-        print(f"  [WARN] Failed to fetch THS concept ranking: {e}")
+        logger.warning(f"THS概念排名获取失败: {classify_error(e)}")
 
     # 8. 市场最热行业 (THS)
     try:
@@ -986,10 +978,10 @@ def fetch_market_sentiment_data():
                 sentiment['market_hot_industry_net_inflow'] = top_info.get('net_inflow')
                 sentiment['market_hot_industry_up_count'] = top_info.get('up_count')
                 sentiment['market_hot_industry_down_count'] = top_info.get('down_count')
-            print(f"  [THS] 市场最热行业: {top[1]} ({top[2]:+.2f}%)"
+            logger.info(f"[THS] 市场最强行业: {top[1]} ({top[2]:+.2f}%)"
                   f"{' · 领涨: ' + top_info.get('lead_stock','') if top_info.get('lead_stock') else ''}")
     except Exception as e:
-        print(f"  [WARN] Failed to fetch THS industry ranking: {e}")
+        logger.warning(f"THS行业排名获取失败: {classify_error(e)}")
 
     return sentiment
 

@@ -441,7 +441,7 @@ def fetch_all_news(level=None):
     counts = (f"财联社{len(cls)} + 富途{len(futu)} + 东财快讯{len(em)} "
               f"+ 东财早餐{len(em_cjzc)} + 同花顺{len(ths)} + 新浪{len(sina)} "
               f"+ 财新{len(cx)}")
-    print(f"  [舆情] 聚合: {counts} → 合并 {len(merged)} 条")
+    logger.info(f"[舆情] 聚合: {counts} → 合并{len(merged)}条")
     return merged
 
 
@@ -474,7 +474,7 @@ def fetch_stock_related_news(codes):
 
     matched_codes = len(result)
     total_items = sum(len(v) for v in result.values())
-    print(f"  [舆情] 股票匹配: {matched_codes} 只股票, {total_items} 条相关快讯")
+    logger.info(f"[舆情] 股票匹配: {matched_codes}只, {total_items}条相关快讯")
     return result
 
 

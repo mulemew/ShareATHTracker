@@ -21,6 +21,14 @@ import json
 import os
 import logging
 
+# 确保 logging 在模块导入前配置 (standalone 运行时需要)
+if not logging.root.handlers:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+
 from datasources import aggregator
 
 logger = logging.getLogger('fetch_data')
@@ -73,22 +81,22 @@ def fetch_all_historical_highs(stock_list):
     if os.path.exists(CACHE_FILE):
         with open(CACHE_FILE, 'r') as f:
             cached = json.load(f)
-        print(f"Loaded {len(cached)} cached entries")
+        logger.info(f"Loaded {len(cached)} cached entries")
 
     results = dict(cached)
     to_fetch = [(p, c, b) for p, c, b in stock_list if c not in cached]
 
     if not to_fetch:
-        print("All stocks cached, skipping full fetch")
+        logger.info("All stocks cached, skipping full fetch")
         return results
 
-    print(f"Fetching monthly klines for {len(to_fetch)} stocks...")
+    logger.info(f"Fetching monthly klines for {len(to_fetch)} stocks...")
     fresh = aggregator.fetch_monthly_klines_batch(to_fetch)
     results.update(fresh)
 
     with open(CACHE_FILE, 'w') as f:
         json.dump(results, f, ensure_ascii=False)
-    print(f"Cached {len(results)} stocks to {CACHE_FILE}")
+    logger.info(f"Cached {len(results)} stocks to {CACHE_FILE}")
 
     return results
 def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
@@ -121,7 +129,7 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
         return [], {}
 
     # --- Pass 2: Re-fetch monthly + daily klines to verify ---
-    print(f"  Pass 1: {len(candidates)} candidates from cache, verifying with fresh klines...")
+    logger.info(f"Pass 1: {len(candidates)} candidates from cache, verifying with fresh klines...")
 
     cached = {}
     if os.path.exists(CACHE_FILE):
@@ -166,7 +174,7 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
             name = rt.get('name', '')
             # 过滤 ST / *ST 股票
             if name.upper().startswith('ST') or name.upper().startswith('*ST'):
-                print(f"  [FILTERED] {code} {name} - ST股票，跳过")
+                logger.debug(f"[FILTERED] {code} {name} - ST股票，跳过")
                 continue
             new_highs.append({
                 'code': code,
@@ -196,22 +204,22 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
                 '_monthly_ath_excl_date': monthly_ath_date,
             })
         else:
-            print(f"  [FILTERED] {code} {rt.get('name','')} - cached ATH={hist.get('all_time_high',0):.2f}, "
+            logger.debug(f"[FILTERED] {code} {rt.get('name','')} - cached ATH={hist.get('all_time_high',0):.2f}, "
                   f"fresh ATH={true_ath:.2f}, today_high={today_high:.2f}")
 
     if cache_updated:
         with open(CACHE_FILE, 'w') as f:
             json.dump(cached, f, ensure_ascii=False)
-        print(f"  Cache updated ({len(cached)} stocks)")
+        logger.info(f"Cache updated ({len(cached)} stocks)")
 
-    print(f"  Pass 2: {len(new_highs)} verified new-high stocks")
+    logger.info(f"Pass 2: {len(new_highs)} verified new-high stocks")
     return new_highs, daily_klines_cache
 def prefetch_daily_klines(new_highs, days=250):
     """Pre-fetch daily klines for all new-high stocks in parallel."""
     return aggregator.prefetch_daily_klines(new_highs, days)
 def calculate_metrics(new_highs, daily_klines_cache=None):
     """For each new-high stock, calculate detailed metrics from pre-fetched klines."""
-    print(f"Calculating metrics for {len(new_highs)} new-high stocks...")
+    logger.info(f"Calculating metrics for {len(new_highs)} new-high stocks...")
     if daily_klines_cache is None:
         daily_klines_cache = {}
 
@@ -345,7 +353,7 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
 def add_extra_metrics(new_highs, daily_klines_cache=None):
     """Add extra metrics: days since prev ATH, MA breaks, consecutive streaks"""
     from datetime import datetime
-    print("Calculating extra metrics (ATH streaks, MA breaks)...")
+    logger.info("Calculating extra metrics (ATH streaks, MA breaks)...")
     if daily_klines_cache is None:
         daily_klines_cache = {}
 
@@ -521,7 +529,7 @@ def fetch_stock_announcements(new_highs, days=14):
     return _apply_announcements(new_highs, results)
 def assign_driving_concept(new_highs):
     """For each stock, determine the most relevant 'driving concept' today."""
-    print("Determining driving concept for each stock...")
+    logger.info("Determining driving concept for each stock...")
 
     # --- Fetch THS concept heat rankings ---
     heat_by_code, heat_by_name, heat_history_names = aggregator.fetch_concept_heat()
@@ -531,7 +539,7 @@ def assign_driving_concept(new_highs):
     persistent_concepts = aggregator.compute_persistent_hot_concepts(heat_by_name)
     if persistent_concepts:
         top3 = ', '.join(f"{c['name']}(连续{c['days']}天)" for c in persistent_concepts[:3])
-        print(f"  持续强势题材 TOP3: {top3}")
+        logger.info(f"持续强势题材 TOP3: {top3}")
 
     # --- Build board rankings from THS data across all stocks ---
     ths_board_pool = {}
@@ -570,7 +578,7 @@ def assign_driving_concept(new_highs):
         board_ranks_by_id[bid] = {'rank': rank, 'change_pct': info['chg'], 'name': info['name']}
 
     total_boards = max(len(board_ranks_by_name), 1)
-    print(f"  Built THS board rankings: {len(board_ranks_by_name)} concept boards from new-high stocks")
+    logger.info(f"Built THS board rankings: {len(board_ranks_by_name)} concept boards from new-high stocks")
 
     # Count concept frequency among new-high stocks
     concept_peer_count = {}
@@ -669,7 +677,7 @@ def assign_driving_concept(new_highs):
                 board_unmatched += 1
 
     total = len(new_highs)
-    print(f"  Driving concepts assigned: {scored_driving}/{total} "
+    logger.info(f"Driving concepts assigned: {scored_driving}/{total} "
           f"(THS boards: {len(board_ranks_by_name)}, "
           f"peer concepts: {len(concept_peer_count)}, "
           f"board_chg matched: {board_matched}, unmatched: {board_unmatched})")
@@ -698,7 +706,7 @@ def assign_driving_concept(new_highs):
         'ath_hot_concept': ath_hot_concept,
         'ath_hot_concept_cnt': ath_hot_concept_cnt,
     }
-    print(f"  Hottest: ATH industry={ath_hot_industry}({ath_hot_industry_cnt}), "
+    logger.info(f"Hottest: ATH industry={ath_hot_industry}({ath_hot_industry_cnt}), "
           f"ATH concept={ath_hot_concept}({ath_hot_concept_cnt})")
 
     # Build industry index change map (name -> chg%)
@@ -744,7 +752,7 @@ def fetch_popularity(new_highs):
         if stock['popularity_rank'] > 0:
             matched += 1
 
-    print(f"  Matched {matched}/{len(new_highs)} new-high stocks with popularity data")
+    logger.info(f"Matched {matched}/{len(new_highs)} new-high stocks with popularity data")
     return new_highs
 def fetch_market_sentiment():
     """Fetch market sentiment indicators.
@@ -777,7 +785,7 @@ def fetch_market_sentiment():
     sentiment['cycle_description'] = description
     sentiment['cycle_score'] = detect_market_cycle_score(sentiment)
 
-    print(f"  Market sentiment: 涨停={sentiment['limit_up']}, 跌停={sentiment['limit_down']}, "
+    logger.info(f"Market sentiment: 涨停={sentiment['limit_up']}, 跌停={sentiment['limit_down']}, "
           f"炸板率={sentiment['broken_rate']}%, 连板={sentiment['consecutive_limit_up']}, "
           f"涨/跌={sentiment['advance']}/{sentiment['decline']}, "
           f"周期={phase}")
@@ -948,7 +956,7 @@ def ensure_sentiment_history():
             history = history[-60:]
             with open(SENTIMENT_HISTORY_FILE, 'w') as f:
                 json.dump(history, f, ensure_ascii=False, indent=2)
-            print(f"  Backfilled {backfill_count} historical sentiment records"
+            logger.info(f"Backfilled {backfill_count} historical sentiment records"
                   f"{f' ({backfill_errors} errors)' if backfill_errors else ''}")
 
         # 仅在回补无大面积失败时标记完成，否则下次启动仍会重试
@@ -971,7 +979,7 @@ def ensure_sentiment_history():
             if hot_backfill:
                 with open(SENTIMENT_HISTORY_FILE, 'w') as f:
                     json.dump(history, f, ensure_ascii=False, indent=2)
-                print(f"  Backfilled hot_boards for {hot_backfill} historical records")
+                logger.info(f"Backfilled hot_boards for {hot_backfill} historical records")
         except Exception as e:
             logger.warning(f"Hot boards backfill failed: {e}")
 
@@ -979,9 +987,9 @@ def ensure_sentiment_history():
 
 
 def main():
-    print("=" * 60)
-    print("A股历史新高股票筛选器")
-    print("=" * 60)
+    logger.info("=" * 60)
+    logger.info("A股历史新高股票筛选器")
+    logger.info("=" * 60)
 
     # Clear per-scan hfq cache
     aggregator.clear_hfq_cache()
@@ -999,14 +1007,14 @@ def main():
     offline_mode = not is_live
     if offline_mode:
         if not is_trading_day:
-            print(f"*** 今日非交易日 (最近交易日: {last_trade_date})，使用历史数据 ***")
+            logger.info(f"*** 今日非交易日 (最近交易日: {last_trade_date})，使用历史数据 ***")
         else:
-            print(f"*** 当前非交易时段，使用上一交易日数据 ***")
+            logger.info(f"*** 当前非交易时段，使用上一交易日数据 ***")
     else:
-        print("交易时段，使用实时数据")
+        logger.info("交易时段，使用实时数据")
 
     # Step 0a: Fetch market sentiment
-    print("Fetching market sentiment...")
+    logger.info("Fetching market sentiment...")
     sentiment = fetch_market_sentiment()
 
     # Load history (with auto-backfill on first run)
@@ -1019,7 +1027,7 @@ def main():
                           and sentiment['decline'] == 0)
     if sentiment_is_empty and history:
         last_valid = history[-1]
-        print(f"  Sentiment data empty (likely non-trading day), "
+        logger.info(f"Sentiment data empty (likely non-trading day), "
               f"reusing last record from {last_valid.get('date')}")
         sentiment['cycle_phase'] = last_valid.get('cycle_phase', '')
         sentiment['limit_up'] = last_valid.get('limit_up', 0)
@@ -1048,7 +1056,7 @@ def main():
     else:
         sentiment['display_phase'] = current_phase
 
-    print(f"  Phase: {current_phase}, consecutive: {phase_consecutive}")
+    logger.info(f"Phase: {current_phase}, consecutive: {phase_consecutive}")
 
     if not sentiment_is_empty:
         history = [e for e in history if e.get('date') != today_date]
@@ -1070,15 +1078,15 @@ def main():
     sentiment_file = os.path.join(_DIR, 'market_sentiment.json')
     with open(sentiment_file, 'w') as f:
         json.dump(sentiment, f, ensure_ascii=False, indent=2)
-    print(f"Market sentiment saved to {sentiment_file}")
+    logger.info(f"Market sentiment saved to {sentiment_file}")
 
     # Step 0: Get stock list
     stock_list = aggregator.get_all_codes()
-    print(f"Total A-share stocks: {len(stock_list)}")
+    logger.info(f"Total A-share stocks: {len(stock_list)}")
 
     # Step 1: Historical highs
     historical = fetch_all_historical_highs(stock_list)
-    print(f"Got historical data for {len(historical)} stocks")
+    logger.info(f"Got historical data for {len(historical)} stocks")
 
     # Step 2: Real-time data
     realtime = aggregator.get_realtime_data(stock_list)
@@ -1087,10 +1095,10 @@ def main():
 
     # Step 3: Find new-high stocks (verify 阶段同时预取 250 天日K线)
     new_highs, daily_klines_cache = find_new_high_stocks(historical, realtime, stock_list, offline_mode=offline_mode)
-    print(f"\nFound {len(new_highs)} stocks hitting all-time highs today")
+    logger.info(f"Found {len(new_highs)} stocks hitting all-time highs today")
 
     if not new_highs:
-        print("No stocks found hitting all-time highs today.")
+        logger.info("No stocks found hitting all-time highs today.")
         with open(RESULT_FILE, 'w') as f:
             json.dump([], f)
         return
@@ -1117,13 +1125,13 @@ def main():
     # 补取 verify 阶段未覆盖的股票日K线
     missing = [s for s in new_highs if s['code'] not in daily_klines_cache]
     if missing:
-        print(f"  Supplementing daily klines for {len(missing)} stocks not in verify cache...")
+        logger.info(f"Supplementing daily klines for {len(missing)} stocks not in verify cache...")
         extra = prefetch_daily_klines(missing, days=250)
         daily_klines_cache.update(extra)
-    print(f"  Daily klines ready for {len(daily_klines_cache)}/{len(new_highs)} stocks")
+    logger.info(f"Daily klines ready for {len(daily_klines_cache)}/{len(new_highs)} stocks")
 
     # Step 4b: Extract 924 reference prices
-    print("Extracting 924 bull market reference prices from cached klines...")
+    logger.info("Extracting 924 bull market reference prices from cached klines...")
     prices_924_count = 0
     for s in new_highs:
         klines = daily_klines_cache.get(s['code'])
@@ -1147,7 +1155,7 @@ def main():
             s['price_at_924'] = p924
             s['gain_since_924'] = round((s['now_price'] - p924) / p924 * 100, 2)
             prices_924_count += 1
-    print(f"  Extracted 924 prices for {prices_924_count}/{len(new_highs)} stocks")
+    logger.info(f"Extracted 924 prices for {prices_924_count}/{len(new_highs)} stocks")
 
     # Step 5: Calculate detailed metrics
     new_highs = calculate_metrics(new_highs, daily_klines_cache)
@@ -1179,11 +1187,11 @@ def main():
         ]
         for c in concept_with_stocks[:3]:
             stock_summary = ', '.join(f"{s['name']}({s['type']})" for s in c.get('stocks', [])[:5])
-            print(f"  [{c['name']}] 连续{c['days']}天 核心票: {stock_summary or '无'}")
+            logger.info(f"[{c['name']}] 连续{c['days']}天 核心票: {stock_summary or '无'}")
     sentiment_file = os.path.join(_DIR, 'market_sentiment.json')
     with open(sentiment_file, 'w') as f:
         json.dump(sentiment, f, ensure_ascii=False, indent=2)
-    print(f"  Sentiment updated with hottest data and re-saved")
+    logger.info(f"Sentiment updated with hottest data and re-saved")
 
     # Save board rankings
     board_ranks_file = os.path.join(os.path.dirname(__file__), 'board_ranks.json')
@@ -1195,7 +1203,7 @@ def main():
             board_ranks_output[info['id']] = chg
     with open(board_ranks_file, 'w') as f:
         json.dump(board_ranks_output, f, ensure_ascii=False, separators=(',', ':'))
-    print(f"  Board rankings saved (THS): {len(board_ranks)} boards ({len(board_ranks_output)} keys incl. IDs)")
+    logger.info(f"Board rankings saved (THS): {len(board_ranks)} boards ({len(board_ranks_output)} keys incl. IDs)")
 
     # Append top5 hot boards to today's sentiment_history entry
     # 使用 heat_by_name (THS concept heat) 获取完整信息
@@ -1210,7 +1218,7 @@ def main():
                 break
         with open(history_file, 'w') as f:
             json.dump(history, f, ensure_ascii=False, indent=2)
-        print(f"  Hot boards top5 appended to sentiment_history for {today_date}")
+        logger.info(f"Hot boards top5 appended to sentiment_history for {today_date}")
 
     # Save industry index changes + Fetch popularity (parallel)
     from concurrent.futures import ThreadPoolExecutor as _TPE
@@ -1223,17 +1231,17 @@ def main():
     industry_chg_file = os.path.join(os.path.dirname(__file__), 'industry_chg.json')
     with open(industry_chg_file, 'w') as f:
         json.dump(industry_chg_map, f, ensure_ascii=False, separators=(',', ':'))
-    print(f"  Industry index changes saved: {len(industry_chg_map)} industries")
+    logger.info(f"Industry index changes saved: {len(industry_chg_map)} industries")
 
     # Sort by strength score
     new_highs.sort(key=lambda x: x.get('strength_score', 0), reverse=True)
 
     # Print summary
-    print(f"\n{'='*80}")
-    print(f"今日创历史新高股票: {len(new_highs)} 只")
-    print(f"{'='*80}")
+    logger.info(f"{'='*80}")
+    logger.info(f"今日创历史新高股票: {len(new_highs)} 只")
+    logger.info(f"{'='*80}")
     for i, s in enumerate(new_highs[:20]):
-        print(f"{i+1:3d}. {s['code']} {s['name']:8s} | 新高:{s['today_high']:8.2f} | "
+        logger.info(f"{i+1:3d}. {s['code']} {s['name']:8s} | 新高:{s['today_high']:8.2f} | "
               f"回落:{s.get('pullback_pct',0):5.2f}% | 连续:{s.get('consecutive_new_high_days',0)}天 | "
               f"强度:{s.get('strength_score',0):5.1f}")
 
@@ -1248,7 +1256,7 @@ def main():
         output.append(row)
     with open(RESULT_FILE, 'w') as f:
         json.dump(output, f, ensure_ascii=False, indent=2)
-    print(f"\nResults saved to {RESULT_FILE}")
+    logger.info(f"Results saved to {RESULT_FILE}")
 
 if __name__ == '__main__':
     main()

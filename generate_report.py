@@ -7,7 +7,10 @@
 import json
 import re
 import os
+import logging
 from datetime import datetime, timezone, timedelta
+
+logger = logging.getLogger('generate_report')
 
 TEMPLATE_FILE = os.path.join(os.path.dirname(__file__), 'output_report.html')
 DATA_FILE = os.path.join(os.path.dirname(__file__), 'new_high_stocks.json')
@@ -24,7 +27,7 @@ def main():
         stocks = json.load(f)
 
     if not stocks:
-        print("No stocks in data file, generating empty report.")
+        logger.info("数据文件为空, 生成空报告")
 
     # Read sentiment data
     sentiment = {}
@@ -112,7 +115,7 @@ def main():
     with open(OUTPUT_FILE, 'w', encoding='utf-8') as f:
         f.write(html)
 
-    print(f"Generated {OUTPUT_FILE} with {len(stocks)} stocks, date={today}")
+    logger.info(f"报告生成完成: {OUTPUT_FILE}, {len(stocks)}只股票, 日期={today}")
 
 
 if __name__ == '__main__':

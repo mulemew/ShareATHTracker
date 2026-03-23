@@ -16,6 +16,7 @@ datasources 包 - 请求基础设施 & 数据源抽象
   - 全部失败时执行被装饰函数体 (返回默认值)
 """
 
+import json
 import logging
 import time
 import threading
@@ -27,6 +28,77 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 logger = logging.getLogger('datasources')
+
+
+# =====================================================================
+#  错误分类 — 所有模块统一使用
+# =====================================================================
+
+def classify_error(e):
+    """将异常分类为可读的错误类型字符串。
+
+    分类:
+      - 连接超时:   ConnectTimeout — 无法建立连接 (服务器不可达/IP被墙)
+      - 读取超时:   ReadTimeout — 连接成功但响应太慢 (数据量大/服务端慢)
+      - DNS解析失败: 域名无法解析 (网络断开/域名错误)
+      - 连接被拒绝: 服务器主动拒绝连接 (端口未开/防火墙)
+      - 连接被重置: 服务器中断连接 (IP被封/WAF拦截)
+      - 网络不通:   其他连接层错误
+      - IP被封:     HTTP 403 — 反爬/IP黑名单
+      - 请求过频:   HTTP 429 — 触发限流
+      - 反爬拦截:   HTTP 418 — JS验证未通过
+      - 数据异常:   ValueError — 响应格式不符合预期
+      - 解析错误:   JSON/HTML解析失败
+    """
+    from requests.exceptions import (
+        ConnectionError as ReqConnErr, Timeout, ReadTimeout, ConnectTimeout
+    )
+
+    if isinstance(e, ConnectTimeout):
+        return "连接超时(服务器不可达)"
+    if isinstance(e, (ReadTimeout, Timeout)):
+        return "读取超时(响应过慢)"
+    if isinstance(e, (ReqConnErr, ConnectionError, OSError)):
+        msg = str(e)
+        if 'Name or service not known' in msg or 'getaddrinfo' in msg:
+            return "DNS解析失败(网络断开或域名错误)"
+        if 'Connection refused' in msg:
+            return "连接被拒绝(端口未开或防火墙)"
+        if 'Connection reset' in msg or 'reset by peer' in msg:
+            return "连接被重置(疑似IP被封)"
+        if 'Max retries exceeded' in msg:
+            # urllib3 wraps the real error
+            if 'NameResolutionError' in msg or 'getaddrinfo' in msg:
+                return "DNS解析失败(网络断开或域名错误)"
+            if 'Connection refused' in msg:
+                return "连接被拒绝(端口未开或防火墙)"
+            if 'timed out' in msg or 'Timeout' in msg:
+                return "连接超时(重试耗尽)"
+            return "网络不通(重试耗尽)"
+        return f"网络不通({type(e).__name__})"
+    if isinstance(e, json.JSONDecodeError):
+        return "JSON解析失败(响应非JSON格式)"
+    if isinstance(e, ValueError):
+        return f"数据异常({e})"
+    if isinstance(e, KeyError):
+        return f"字段缺失({e})"
+    return f"{type(e).__name__}: {e}"
+
+
+def classify_http_status(status_code):
+    """将HTTP状态码分类为错误描述，正常返回None。"""
+    if status_code == 403:
+        return "IP被封或反爬拦截(HTTP 403)"
+    if status_code == 429:
+        return "请求过频被限流(HTTP 429)"
+    if status_code == 418:
+        return "反爬JS验证未通过(HTTP 418)"
+    if 500 <= status_code < 600:
+        return f"服务端错误(HTTP {status_code})"
+    if 400 <= status_code < 500:
+        return f"客户端错误(HTTP {status_code})"
+    return None
+
 
 # =====================================================================
 #  Config
@@ -168,7 +240,8 @@ class SmartSession:
     def _check_ban(self, resp, domain):
         """检测疑似 IP 封禁，自动降速。"""
         if resp.status_code in (403, 429, 418):
-            logger.warning(f"[session] 疑似限制 {domain}: HTTP {resp.status_code}, 自动降速 5s")
+            reason = classify_http_status(resp.status_code)
+            logger.warning(f"[session] {domain}: {reason}, 自动降速5s")
             with self._bucket_lock:
                 self._backoff[domain] = time.monotonic() + 5.0
 
@@ -197,13 +270,14 @@ def retry(retries=2, delay=0.3, backoff=2, default=None):
                 try:
                     return fn(*args, **kwargs)
                 except Exception as e:
+                    err_type = classify_error(e)
                     if attempt < retries:
-                        logger.debug(f"[retry] {fn.__name__} attempt {attempt+1} failed: {e}, "
-                                     f"retrying in {wait:.1f}s...")
+                        logger.debug(f"[retry] {fn.__name__} 第{attempt+1}次失败: "
+                                     f"{err_type}, {wait:.1f}s后重试...")
                         time.sleep(wait)
                         wait *= backoff
                     else:
-                        logger.warning(f"[retry] {fn.__name__} failed after {1+retries} attempts: {e}")
+                        logger.warning(f"[retry] {fn.__name__} {1+retries}次尝试均失败: {err_type}")
             return default
         return wrapper
     return decorator
@@ -271,7 +345,8 @@ def datasource(*sources):
                     if result is not None:
                         return result
                 except Exception as e:
-                    logger.debug(f"[datasource] {fetch_fn.__name__} failed: {e}")
+                    err_type = classify_error(e)
+                    logger.debug(f"[fallback] {fetch_fn.__name__} 失败: {err_type}")
             # 所有源都失败或不可达，执行原函数体 (返回默认值)
             return fn(*args, **kwargs)
         return wrapper

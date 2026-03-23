@@ -8,7 +8,7 @@
 import json
 import urllib.parse
 
-from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, retry
+from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, retry, classify_error
 
 EM_HEADERS = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
 
@@ -393,7 +393,7 @@ def fetch_popularity_top100():
                 'em_rank_change': -item.get('rc', 0),
             }
     except Exception as e:
-        print(f"  Eastmoney popularity fetch failed: {e}")
+        logger.warning(f"[EM] 人气排名获取失败: {classify_error(e)}")
     return result
 
 
@@ -453,7 +453,7 @@ def fetch_limit_up_pool_fallback(today_str):
     r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
     pool = (r.json().get('data') or {}).get('pool', [])
     consecutive = [s for s in pool if s.get('zbc', 0) >= 2]
-    print(f"  [EM fallback] 涨停池: {len(pool)}只, 连板: {len(consecutive)}只")
+    logger.info(f"[EM] 涨停池(备用): {len(pool)}只, 连板: {len(consecutive)}只")
     return len(pool), len(consecutive)
 
 
@@ -462,7 +462,7 @@ def fetch_limit_down_pool_fallback(today_str):
     url = f'https://push2ex.eastmoney.com/getTopicDTPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fund:asc&date={today_str}'
     r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
     pool = (r.json().get('data') or {}).get('pool', [])
-    print(f"  [EM fallback] 跌停池: {len(pool)}只")
+    logger.info(f"[EM] 跌停池(备用): {len(pool)}只")
     return len(pool)
 
 
@@ -471,7 +471,7 @@ def fetch_broken_pool_fallback(today_str):
     url = f'https://push2ex.eastmoney.com/getTopicZBPool?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={today_str}'
     r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
     pool = (r.json().get('data') or {}).get('pool', [])
-    print(f"  [EM fallback] 炸板池: {len(pool)}只")
+    logger.info(f"[EM] 炸板池(备用): {len(pool)}只")
     return len(pool)
 
 
@@ -493,7 +493,7 @@ def fetch_sentiment_for_date(date_str):
     limit_up = len(zt_pool)
     if limit_up == 0:
         if resp.get('data') is None:
-            logger.info(f"[EM] 涨停池历史查询返回空 (date={date_str}, rc={resp.get('rc')}) — 非交易时段属正常现象")
+            logger.info(f"[EM] 涨停池历史查询: date={date_str}, 接口返回空数据 (rc={resp.get('rc')})")
         return None
 
     consecutive_limit_up = len([s for s in zt_pool if s.get('zbc', 0) >= 2])

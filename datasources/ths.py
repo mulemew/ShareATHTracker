@@ -22,7 +22,7 @@ import json
 import os
 import re
 
-from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, retry, BATCH_TIMEOUT
+from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, retry, BATCH_TIMEOUT, classify_error
 
 # --- Headers ---
 THS_HEADERS = {
@@ -427,7 +427,7 @@ def fetch_concept_heat():
     # --- Fetch today's heat data (cached) ---
     boards = _get_block_top()
     if not boards:
-        print("  [WARN] THS concept heat: empty response")
+        logger.warning("[THS] 概念热度: block_top返回空")
         return by_code, by_name, history_names
 
     try:
@@ -465,11 +465,11 @@ def fetch_concept_heat():
                 by_name[name] = info
                 history_names.add(name)
 
-        print(f"  THS concept heat: {len(boards)} boards "
+        logger.info(f"[THS] 概念热度: {len(boards)}个板块 "
               f"(top: {boards[0]['name']} LU={boards[0]['limit_up_num']} "
               f"CN={boards[0]['continuous_plate_num']} days={boards[0]['days']})")
     except Exception as e:
-        print(f"  [WARN] THS concept heat fetch failed: {e}")
+        logger.warning(f"[THS] 概念热度解析失败: {classify_error(e)}")
 
     return by_code, by_name, history_names
 
@@ -499,7 +499,7 @@ def fetch_hot_boards_for_date(date_str):
             })
         return result
     except Exception as e:
-        print(f"  [WARN] THS hot boards for {date_str} failed: {e}")
+        logger.warning(f"[THS] 热门题材({date_str})获取失败: {classify_error(e)}")
         return []
 
 
@@ -594,7 +594,7 @@ def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
 
     yd_cache = _ths_yesterday_cache['data']
     cached_count = sum(1 for c in codes if c in yd_cache)
-    print(f"  THS per-stock query: {len(codes)} stocks, date={today_str}, prev={yesterday_str} "
+    logger.info(f"[THS] 个股热度查询: {len(codes)} stocks, date={today_str}, prev={yesterday_str} "
           f"({cached_count} yesterday-ranks cached)")
 
     result = {}
@@ -617,7 +617,7 @@ def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
                 except Exception as e:
                     logger.warning(f"THS stock rank failed for {code}: {e}")
         except TimeoutError:
-            print(f"  [WARN] THS popularity timeout ({BATCH_TIMEOUT['medium']}s): {len(result)}/{len(codes)} fetched")
+            logger.warning(f"[THS] 个股热度查询超时 ({BATCH_TIMEOUT['medium']}s): {len(result)}/{len(codes)} fetched")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -850,7 +850,7 @@ def _fetch_industry_ranking_via_time():
                 except Exception as e:
                     logger.warning(f"THS industry fetch failed for {futures[f]}: {e}")
         except TimeoutError:
-            print(f"  [WARN] fetch_industry_ranking fallback timeout ({BATCH_TIMEOUT['mini']}s): "
+            logger.warning(f"[THS] 行业排名(v4/time)超时 ({BATCH_TIMEOUT['mini']}s): "
                   f"{len(results)}/{len(THS_INDUSTRY_CODES)} fetched")
             for f in futures:
                 if not f.done():
@@ -876,13 +876,13 @@ def fetch_industry_ranking():
         source = 'summary'
     else:
         # Fallback: v4/time per-board
-        print("  [THS] industry summary unavailable, falling back to v4/time API")
+        logger.info("[THS] 行业一览表不可用, 降级到v4/time逐只查询")
         results = _fetch_industry_ranking_via_time()
         source = 'v4/time'
 
-    print(f"  [THS] 行业板块排名({source}): 获取{len(results)}个行业")
+    logger.info(f"[THS] 行业板块排名({source}): {len(results)}个行业")
     if len(results) >= 3:
-        print(f"  [THS] Top3: {results[0][1]}({results[0][2]:+.2f}%), "
+        logger.info(f"[THS] 行业Top3: {results[0][1]}({results[0][2]:+.2f}%), "
               f"{results[1][1]}({results[1][2]:+.2f}%), "
               f"{results[2][1]}({results[2][2]:+.2f}%)")
     _industry_ranking_cache = results
@@ -1052,14 +1052,14 @@ def fetch_concept_ranking():
 
     results = _fetch_concept_ranking_via_summary()
     if results and len(results) > 0:
-        print(f"  [THS] 概念板块涨跌排名: 获取{len(results)}个概念")
+        logger.info(f"[THS] 概念涨跌排名: {len(results)}个概念")
         if len(results) >= 3:
-            print(f"  [THS] 概念Top3: {results[0][1]}({results[0][2]:+.2f}%), "
+            logger.info(f"[THS] 概念Top3: {results[0][1]}({results[0][2]:+.2f}%), "
                   f"{results[1][1]}({results[1][2]:+.2f}%), "
                   f"{results[2][1]}({results[2][2]:+.2f}%)")
         _concept_ranking_cache = results
     else:
-        print("  [THS] 概念板块涨跌排名: 获取失败 (v cookie生成失败或页面无法访问)")
+        logger.warning("[THS] 概念涨跌排名获取失败 (v cookie生成失败或页面无法访问)")
         _concept_ranking_cache = []
     return _concept_ranking_cache
 
@@ -1101,8 +1101,7 @@ def _fetch_pool_paginated(base_path, date_str=None):
         if page == 1 and not items:
             label = date_str or 'today'
             raise ValueError(
-                f"THS {base_path} 接口返回空 (date={label}, HTTP {r.status_code})"
-                f" — 非交易时段属正常现象")
+                f"THS {base_path} 返回空数据 (date={label}, HTTP {r.status_code})")
 
         all_items.extend(items)
 
@@ -1165,7 +1164,7 @@ def fetch_limit_up_pool(date_str=None):
     label = f"date={date_str}" if date_str else "today"
     pages = (len(items) + _PAGE_SIZE - 1) // _PAGE_SIZE
     extra = f" ({pages}页)" if pages > 1 else ""
-    print(f"  [THS] 涨停池 ({label}): {len(items)}只{extra}, 连板: {consecutive}只")
+    logger.info(f"[THS] 涨停池({label}): {len(items)}只{extra}, 连板: {consecutive}只")
     return len(items), consecutive
 
 
@@ -1179,7 +1178,7 @@ def fetch_limit_down_pool(date_str=None):
     label = f"date={date_str}" if date_str else "today"
     pages = (len(items) + _PAGE_SIZE - 1) // _PAGE_SIZE
     extra = f" ({pages}页)" if pages > 1 else ""
-    print(f"  [THS] 跌停池 ({label}): {len(items)}只{extra}")
+    logger.info(f"[THS] 跌停池({label}): {len(items)}只{extra}")
     return len(items)
 
 
@@ -1193,7 +1192,7 @@ def fetch_broken_pool(date_str=None):
     label = f"date={date_str}" if date_str else "today"
     pages = (len(items) + _PAGE_SIZE - 1) // _PAGE_SIZE
     extra = f" ({pages}页)" if pages > 1 else ""
-    print(f"  [THS] 炸板池 ({label}): {len(items)}只{extra}")
+    logger.info(f"[THS] 炸板池({label}): {len(items)}只{extra}")
     return len(items)
 
 
@@ -1268,7 +1267,7 @@ def fetch_market_hot_concept():
         name = top_by_chg.get('name', '')
         chg = round(top_by_chg.get('change', 0), 2)
         lu_num = top_by_chg.get('limit_up_num', 0) or 0
-        print(f"  [THS] 市场最热题材: {name} ({chg:+.2f}%, 涨停{lu_num}只)")
+        logger.info(f"[THS] 涨停维度最热题材: {name} ({chg:+.2f}%, 涨停{lu_num}只)")
         return name, chg, lu_num
     return None, None, 0
 
@@ -1314,6 +1313,6 @@ def fetch_advance_decline():
             flat += count
 
     # 停牌股不计入涨跌平统计
-    print(f"  [THS/选股宝] 涨跌家数: 涨={advance}, 跌={decline}, 平={flat} "
+    logger.info(f"[THS/选股宝] 涨跌家数: 涨={advance}, 跌={decline}, 平={flat} "
           f"(总={total}, 停牌{halt}不计入)")
     return advance, decline, flat

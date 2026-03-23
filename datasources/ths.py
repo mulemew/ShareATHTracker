@@ -426,6 +426,52 @@ def fetch_industry_ranking():
 
 # --- Limit-up/down/broken pools (for sentiment) ---
 
+_PAGE_SIZE = 200  # THS API 单页上限
+
+def _fetch_pool_paginated(base_path, date_str=None):
+    """分页获取 THS 涨跌停/炸板池全量数据。
+
+    Args:
+        base_path: API 路径, 如 'limit_up_pool', 'lower_limit_pool', 'open_limit_pool'
+        date_str: 可选，历史日期 YYYYMMDD 格式
+    Returns:
+        list[dict] — 全部 info 记录
+    Raises:
+        ValueError: 首页返回空数据
+    """
+    all_items = []
+    page = 1
+    while True:
+        url = (f'https://data.10jqka.com.cn/dataapi/limit_up/{base_path}/'
+               f'?page={page}&limit={_PAGE_SIZE}&filter=HS')
+        if date_str:
+            url += f'&date={date_str}'
+        r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
+        data = r.json()
+        page_data = data.get('data') or {}
+        items = page_data.get('info') or []
+
+        if page == 1 and not items:
+            label = date_str or 'today'
+            raise ValueError(
+                f"THS {base_path} 接口返回空 (date={label}, HTTP {r.status_code})"
+                f" — 非交易时段属正常现象")
+
+        all_items.extend(items)
+
+        # 检查是否还有下一页
+        total = (page_data.get('page') or {}).get('total', 0)
+        try:
+            total = int(total)
+        except (ValueError, TypeError):
+            total = 0
+        if len(all_items) >= total or len(items) < _PAGE_SIZE:
+            break
+        page += 1
+
+    return all_items
+
+
 def fetch_limit_up_pool(date_str=None):
     """Fetch THS limit-up pool. Returns (count, consecutive_count) or raises on failure.
 
@@ -435,18 +481,12 @@ def fetch_limit_up_pool(date_str=None):
         ConnectionError / requests exceptions: 网络不通
         ValueError: 网络通但接口返回空数据
     """
-    url = 'https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool/?page=1&limit=200&filter=HS'
-    if date_str:
-        url += f'&date={date_str}'
-    r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
-    data = r.json()
-    items = (data.get('data') or {}).get('info', [])
-    if not items:
-        label = date_str or 'today'
-        raise ValueError(f"THS涨停池接口返回空 (date={label}, HTTP {r.status_code}) — 非交易时段属正常现象")
+    items = _fetch_pool_paginated('limit_up_pool', date_str)
     consecutive = [s for s in items if s.get('high_days', '首板') != '首板']
     label = f"date={date_str}" if date_str else "today"
-    print(f"  [THS] 涨停池 ({label}): {len(items)}只, 连板: {len(consecutive)}只")
+    pages = (len(items) + _PAGE_SIZE - 1) // _PAGE_SIZE
+    extra = f" ({pages}页)" if pages > 1 else ""
+    print(f"  [THS] 涨停池 ({label}): {len(items)}只{extra}, 连板: {len(consecutive)}只")
     return len(items), len(consecutive)
 
 
@@ -456,16 +496,11 @@ def fetch_limit_down_pool(date_str=None):
     Args:
         date_str: 可选，历史日期 YYYYMMDD 格式。为 None 时获取当日数据。
     """
-    url = 'https://data.10jqka.com.cn/dataapi/limit_up/lower_limit_pool/?page=1&limit=200&filter=HS'
-    if date_str:
-        url += f'&date={date_str}'
-    r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
-    data = r.json()
-    items = (data.get('data') or {}).get('info', [])
-    if items is None:
-        raise ValueError(f"THS limit-down pool returned None (date={date_str or 'today'})")
+    items = _fetch_pool_paginated('lower_limit_pool', date_str)
     label = f"date={date_str}" if date_str else "today"
-    print(f"  [THS] 跌停池 ({label}): {len(items)}只")
+    pages = (len(items) + _PAGE_SIZE - 1) // _PAGE_SIZE
+    extra = f" ({pages}页)" if pages > 1 else ""
+    print(f"  [THS] 跌停池 ({label}): {len(items)}只{extra}")
     return len(items)
 
 
@@ -475,16 +510,11 @@ def fetch_broken_pool(date_str=None):
     Args:
         date_str: 可选，历史日期 YYYYMMDD 格式。为 None 时获取当日数据。
     """
-    url = 'https://data.10jqka.com.cn/dataapi/limit_up/open_limit_pool/?page=1&limit=200&filter=HS'
-    if date_str:
-        url += f'&date={date_str}'
-    r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
-    data = r.json()
-    items = (data.get('data') or {}).get('info', [])
-    if items is None:
-        raise ValueError(f"THS broken pool returned None (date={date_str or 'today'})")
+    items = _fetch_pool_paginated('open_limit_pool', date_str)
     label = f"date={date_str}" if date_str else "today"
-    print(f"  [THS] 炸板池 ({label}): {len(items)}只")
+    pages = (len(items) + _PAGE_SIZE - 1) // _PAGE_SIZE
+    extra = f" ({pages}页)" if pages > 1 else ""
+    print(f"  [THS] 炸板池 ({label}): {len(items)}只{extra}")
     return len(items)
 
 

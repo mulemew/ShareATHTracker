@@ -17,7 +17,7 @@ from datasources import (
     set_source_health, get_source_health,
     BATCH_TIMEOUT_LARGE, BATCH_TIMEOUT_MEDIUM, BATCH_TIMEOUT_SMALL, BATCH_TIMEOUT_MINI,
 )
-from datasources import tencent, ths, eastmoney, easyquotation_ds, xueqiu, legu
+from datasources import tencent, ths, ths_kline, eastmoney, easyquotation_ds, xueqiu, legu
 
 
 # =====================================================================
@@ -37,10 +37,22 @@ def check_datasource_health():
     """
     from datetime import date
     today_str = date.today().strftime('%Y-%m-%d')
-    health = {'em_kline': False, 'em_pool': False, 'em_market': False,
+    health = {'ths_kline': False,
+              'em_kline': False, 'em_pool': False, 'em_market': False,
               'tencent': False, 'ths_pool': False, 'ths_concept': False, 'ths_rank': False}
     is_trading = False
     last_trade_date = ''
+
+    # 0. 同花顺K线 (d.10jqka.com.cn) — K线主源
+    try:
+        ths_kl_test = ths_kline.fetch_monthly_kline('sh', '000001')
+        if ths_kl_test and ths_kl_test.get('month_count', 0) > 0:
+            health['ths_kline'] = True
+            logger.info(f"[health] 同花顺K线 (d.10jqka) OK, 上证月K={ths_kl_test['month_count']}条")
+        else:
+            logger.warning("[health] 同花顺K线 (d.10jqka) 返回空数据")
+    except Exception as e:
+        logger.warning(f"[health] 同花顺K线 (d.10jqka) 不可达: {type(e).__name__}: {e}")
 
     # 1. 东方财富 — 同时判断交易日
     try:
@@ -206,12 +218,11 @@ def check_datasource_health():
 
     # 生成面向业务层的降级摘要 (不暴露具体数据源名)
     warnings = []
-    if not health['em_kline'] and not health['tencent']:
-        warnings.append('K线核心数据源均不可达')
-    elif not health['em_kline']:
-        warnings.append('K线备用源不可达 (不影响核心数据)')
-    elif not health['tencent']:
-        warnings.append('K线主源不可达，将使用备用源')
+    kline_ok = sum([health['ths_kline'], health['em_kline'], health['tencent']])
+    if kline_ok == 0:
+        warnings.append('K线数据源均不可达')
+    elif kline_ok == 1:
+        warnings.append('仅1个K线源可用，无备用')
     if not health['ths_pool'] and not health['em_pool']:
         warnings.append('情绪数据源均不可达')
     elif not health['ths_pool']:
@@ -229,7 +240,7 @@ def check_datasource_health():
 def can_run_scan():
     """判断是否有足够的数据源支持一轮完整扫描 (至少需要一个K线源)。"""
     health = get_source_health()
-    return health.get('tencent', False) or health.get('em_kline', False)
+    return health.get('ths_kline', False) or health.get('tencent', False) or health.get('em_kline', False)
 
 
 # =====================================================================
@@ -252,31 +263,35 @@ def get_realtime_data(stock_list):
 
 def clear_hfq_cache():
     """清除后复权月 K 缓存，每轮扫描开始时调用。"""
+    ths_kline.clear_hfq_cache()
     tencent.clear_hfq_cache()
     eastmoney.clear_hfq_cache()
 
 
 @datasource(
-    ('em_kline', eastmoney.fetch_monthly_kline),
-    ('tencent',  tencent.fetch_monthly_kline),
+    ('ths_kline', ths_kline.fetch_monthly_kline),
+    ('em_kline',  eastmoney.fetch_monthly_kline),
+    ('tencent',   tencent.fetch_monthly_kline),
 )
 def _fetch_monthly_kline(prefix, code):
-    """月K线: EM优先，腾讯备用。全部失败返回 None。"""
+    """月K线: THS优先，EM备用，腾讯兜底。全部失败返回 None。"""
     return None
 
 
 @datasource(
-    ('em_kline', eastmoney.fetch_daily_kline),
-    ('tencent',  tencent.fetch_daily_kline),
+    ('ths_kline', ths_kline.fetch_daily_kline),
+    ('em_kline',  eastmoney.fetch_daily_kline),
+    ('tencent',   tencent.fetch_daily_kline),
 )
 def _fetch_daily_kline(prefix, code, days=60):
-    """日K线: EM优先，腾讯备用。全部失败返回 None。"""
+    """日K线: THS优先，EM备用，腾讯兜底。全部失败返回 None。"""
     return None
 
 
 @datasource(
-    ('em_kline', eastmoney.gain_from_low_hfq),
-    ('tencent',  tencent.gain_from_low_hfq),
+    ('ths_kline', ths_kline.gain_from_low_hfq),
+    ('em_kline',  eastmoney.gain_from_low_hfq),
+    ('tencent',   tencent.gain_from_low_hfq),
 )
 def gain_from_low_hfq(prefix, code):
     """后复权计算距历史低点涨幅。"""
@@ -284,8 +299,9 @@ def gain_from_low_hfq(prefix, code):
 
 
 @datasource(
-    ('em_kline', eastmoney.ipo_price_hfq),
-    ('tencent',  tencent.ipo_price_hfq),
+    ('ths_kline', ths_kline.ipo_price_hfq),
+    ('em_kline',  eastmoney.ipo_price_hfq),
+    ('tencent',   tencent.ipo_price_hfq),
 )
 def ipo_price_hfq(prefix, code):
     """后复权 IPO 价格。"""

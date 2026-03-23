@@ -356,7 +356,7 @@ def fetch_stock_concepts(code):
         data = json.loads(txt[start:end])
     except (ValueError, json.JSONDecodeError) as e:
         logger.warning(f"[THS] Failed to parse concepts response for {code}: {e}")
-        return None, None, [], {}, []
+        return None, None, [], {}, [], []
 
     industries = []
     concepts = []
@@ -388,8 +388,10 @@ def fetch_stock_concepts(code):
     industries.sort(key=lambda x: (0 if x[1][:3] == '884' else 1))
     industry = industries[0][0] if industries else ''
     industry_codes = [ic[1] for ic in industries]
+    # industry_names: 每个行业板块的原始名称, 与 industry_codes 一一对应
+    industry_names = [ic[0] for ic in industries]
     concept_str = '/'.join(concepts) if concepts else ''
-    return industry, concept_str, concept_codes, concept_chg_map, industry_codes
+    return industry, concept_str, concept_codes, concept_chg_map, industry_codes, industry_names
 
 
 # --- Concept heat ---

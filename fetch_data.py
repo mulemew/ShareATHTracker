@@ -481,7 +481,7 @@ def _apply_concepts(new_highs, results):
     updated = 0
     for s in new_highs:
         if s['code'] in results:
-            ind, con, codes, chg_map, ind_codes = results[s['code']]
+            ind, con, codes, chg_map, ind_codes, ind_names = results[s['code']]
             if ind is not None:
                 s['industry'] = ind
                 updated += 1
@@ -493,6 +493,8 @@ def _apply_concepts(new_highs, results):
                 s['_concept_chg_map'] = chg_map
             if ind_codes:
                 s['_industry_codes'] = ind_codes
+            if ind_names:
+                s['_industry_names'] = ind_names
     return new_highs
 
 
@@ -550,13 +552,16 @@ def assign_driving_concept(new_highs):
         codes = s.get('_concept_codes', [])
         chg_map = s.get('_concept_chg_map', {})
         ind_codes = s.get('_industry_codes', [])
+        ind_names = s.get('_industry_names', [])
         industry_name = s.get('industry', '')
         for i, tag in enumerate(tags):
             if i < len(codes):
                 board_id_to_name[codes[i]] = tag
-        for ic in ind_codes:
+        # 行业板块: 用 THS API 返回的原始名 (881=大类名, 884=细分名)
+        for i, ic in enumerate(ind_codes):
             if ic not in board_id_to_name:
-                board_id_to_name[ic] = industry_name
+                # 优先用原始名, 回退到 stock.industry
+                board_id_to_name[ic] = ind_names[i] if i < len(ind_names) else industry_name
         for bid_str, chg in chg_map.items():
             prefix = bid_str[:3]
             if prefix in ('885', '886') and bid_str not in ths_board_pool:
@@ -708,10 +713,35 @@ def assign_driving_concept(new_highs):
           f"ATH concept={ath_hot_concept}({ath_hot_concept_cnt})")
 
     # Build industry index change map (name -> chg%)
+    # 同名行业可能有多个 bid (884细分 + 881大类), 优先取有实际涨跌幅的
     industry_chg_map = {}
     for _bid, info in ths_industry_pool.items():
-        if info['name']:
-            industry_chg_map[info['name']] = round(info['chg'], 2)
+        name = info['name']
+        if not name:
+            continue
+        chg = round(info['chg'], 2)
+        existing = industry_chg_map.get(name)
+        if existing is None or existing == 0.0:
+            industry_chg_map[name] = chg
+
+    # 884细分行业通常无涨跌幅(API返回None→0.0), 但同一股票的881大类有值
+    # 遍历新高股, 把 stock.industry (884名) 映射到对应的 881 涨跌幅
+    for s in new_highs:
+        ind_name = (s.get('industry') or '').strip()
+        if not ind_name:
+            continue
+        existing = industry_chg_map.get(ind_name)
+        if existing is not None and existing != 0.0:
+            continue  # 已有有效值
+        # 找这只股票的 881 板块涨跌幅
+        ind_codes = s.get('_industry_codes', [])
+        chg_map = s.get('_concept_chg_map', {})
+        for ic in ind_codes:
+            if ic[:3] == '881':
+                chg = chg_map.get(ic)
+                if chg is not None:
+                    industry_chg_map[ind_name] = round(chg, 2)
+                    break
 
     return new_highs, board_ranks_by_name, hottest, persistent_concepts, industry_chg_map, heat_by_name
 def fetch_popularity(new_highs):

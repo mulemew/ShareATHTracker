@@ -435,7 +435,7 @@ def fetch_limit_up_pool(date_str=None):
         ConnectionError / requests exceptions: 网络不通
         ValueError: 网络通但接口返回空数据
     """
-    url = 'https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool/?page=1&limit=500&filter=HS'
+    url = 'https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool/?page=1&limit=200&filter=HS'
     if date_str:
         url += f'&date={date_str}'
     r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
@@ -456,7 +456,7 @@ def fetch_limit_down_pool(date_str=None):
     Args:
         date_str: 可选，历史日期 YYYYMMDD 格式。为 None 时获取当日数据。
     """
-    url = 'https://data.10jqka.com.cn/dataapi/limit_up/lower_limit_pool/?page=1&limit=500&filter=HS'
+    url = 'https://data.10jqka.com.cn/dataapi/limit_up/lower_limit_pool/?page=1&limit=200&filter=HS'
     if date_str:
         url += f'&date={date_str}'
     r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
@@ -475,7 +475,7 @@ def fetch_broken_pool(date_str=None):
     Args:
         date_str: 可选，历史日期 YYYYMMDD 格式。为 None 时获取当日数据。
     """
-    url = 'https://data.10jqka.com.cn/dataapi/limit_up/open_limit_pool/?page=1&limit=500&filter=HS'
+    url = 'https://data.10jqka.com.cn/dataapi/limit_up/open_limit_pool/?page=1&limit=200&filter=HS'
     if date_str:
         url += f'&date={date_str}'
     r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)

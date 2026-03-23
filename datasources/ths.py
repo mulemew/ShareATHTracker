@@ -385,7 +385,8 @@ def fetch_stock_concepts(code):
             concepts.append(name)
             concept_codes.append(str(bid))
 
-    industries.sort(key=lambda x: (0 if x[1][:3] == '884' else 1))
+    # 优先用 881 大类 (有涨跌幅数据, 且与行业排名接口名称一致)
+    industries.sort(key=lambda x: (0 if x[1][:3] == '881' else 1))
     industry = industries[0][0] if industries else ''
     industry_codes = [ic[1] for ic in industries]
     # industry_names: 每个行业板块的原始名称, 与 industry_codes 一一对应

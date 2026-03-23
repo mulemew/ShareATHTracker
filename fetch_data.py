@@ -681,8 +681,14 @@ def assign_driving_concept(new_highs):
     ath_hot_industry = max(industry_count, key=industry_count.get) if industry_count else ''
     ath_hot_industry_cnt = industry_count.get(ath_hot_industry, 0)
 
-    ath_hot_concept = max(concept_peer_count, key=concept_peer_count.get) if concept_peer_count else ''
-    ath_hot_concept_cnt = concept_peer_count.get(ath_hot_concept, 0)
+    # 新高最热题材: 基于各股票的驱动题材 (driving_concept) 统计
+    driving_count = {}
+    for s in new_highs:
+        dc = (s.get('driving_concept', '') or '').strip()
+        if dc:
+            driving_count[dc] = driving_count.get(dc, 0) + 1
+    ath_hot_concept = max(driving_count, key=driving_count.get) if driving_count else ''
+    ath_hot_concept_cnt = driving_count.get(ath_hot_concept, 0)
 
     hottest = {
         'ath_hot_industry': ath_hot_industry,

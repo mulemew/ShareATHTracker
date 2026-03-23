@@ -111,7 +111,7 @@ def fetch_stock_concepts(code):
                 continue
 
             prefix = str(bid)[:3]
-            chg = float(chg_str) if chg_str else 0.0
+            chg = float(chg_str) if chg_str else None
             concept_chg_map[str(bid)] = chg
 
             if prefix in ('881', '884'):
@@ -572,3 +572,51 @@ def fetch_market_hot_concept():
     except Exception as e:
         print(f"  [WARN] Failed to fetch market hottest concept: {e}")
     return None, None, 0
+
+
+# --- Advance/Decline count (选股宝/炒股公社 API, 同花顺旗下) ---
+
+XGB_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+}
+
+
+def fetch_advance_decline():
+    """通过选股宝 (flash-api.xuangubao.cn, 同花顺旗下) 获取全市场涨跌家数。
+    数据覆盖沪深京全部A股。停牌股计入 flat，与东财主源口径一致。
+    Returns (advance, decline, flat) or raises on failure.
+    """
+    url = 'https://flash-api.xuangubao.cn/api/market_indicator/pcp_distribution'
+    r = session.get(url, headers=XGB_HEADERS, timeout=TIMEOUT)
+    data = r.json()
+    if data.get('code') != 20000 or not data.get('data'):
+        raise ValueError(f"选股宝 pcp_distribution 返回异常: code={data.get('code')}")
+
+    dist = data['data']
+    total = dist.get('total_count', 0)
+    halt = dist.get('halt_count', 0)
+
+    advance = 0
+    decline = 0
+    flat = 0
+    for key, count in dist.items():
+        if key in ('total_count', 'halt_count', 'limit_up_count', 'limit_down_count',
+                    'st_limit_up_count', 'st_limit_down_count', 'ts'):
+            continue
+        try:
+            pct = int(key)
+        except (ValueError, TypeError):
+            continue
+        if pct > 0:
+            advance += count
+        elif pct < 0:
+            decline += count
+        else:
+            flat += count
+
+    # 停牌股计入 flat，与东财主源口径一致
+    flat += halt
+
+    print(f"  [THS/选股宝] 涨跌家数: 涨={advance}, 跌={decline}, 平={flat} "
+          f"(总={total}, 其中停牌{halt}计入平)")
+    return advance, decline, flat

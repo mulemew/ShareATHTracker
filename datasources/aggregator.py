@@ -17,7 +17,7 @@ from datasources import (
     set_source_health, get_source_health,
     BATCH_TIMEOUT_LARGE, BATCH_TIMEOUT_MEDIUM, BATCH_TIMEOUT_SMALL, BATCH_TIMEOUT_MINI,
 )
-from datasources import tencent, ths, eastmoney, easyquotation_ds
+from datasources import tencent, ths, eastmoney, easyquotation_ds, xueqiu, legu
 
 
 # =====================================================================
@@ -527,14 +527,39 @@ def compute_persistent_hot_concepts(heat_by_name, top_n=10):
     return scored[:top_n]
 
 
-def fetch_concept_board_rankings():
-    """获取东方财富概念板块涨跌排名。"""
-    return eastmoney.fetch_concept_board_rankings()
-
-
 def fetch_industry_ranking():
     """获取 THS 行业板块涨跌排名。"""
     return ths.fetch_industry_ranking()
+
+
+def supplement_industry_chg(industry_chg_map):
+    """用 THS 行业排名 API 补充 industry_chg_map 中的 0 值和缺失项。
+
+    THS per-stock 接口的 199112 字段可能返回空值 (被置为 None/跳过后缺失，
+    或历史遗留的 0.0)，而行业排名 API 从分时数据计算涨跌幅，更为可靠。
+
+    Args:
+        industry_chg_map: {行业名: 涨跌幅%} 字典，会被原地修改
+    Returns:
+        补充/修正的条目数
+    """
+    try:
+        ranking = ths.fetch_industry_ranking()
+        if not ranking:
+            return 0
+        supplemented = 0
+        for _code, name, chg_pct in ranking:
+            if name in industry_chg_map and industry_chg_map[name] == 0.0 and chg_pct != 0.0:
+                industry_chg_map[name] = chg_pct
+                supplemented += 1
+            elif name not in industry_chg_map:
+                industry_chg_map[name] = chg_pct
+                supplemented += 1
+        print(f"  Industry chg supplemented from ranking API: {supplemented} entries updated")
+        return supplemented
+    except Exception as e:
+        print(f"  [WARN] Failed to supplement industry chg from ranking: {e}")
+        return 0
 
 
 def build_concept_stock_map(persistent_concepts, heat_by_name, new_highs):
@@ -741,12 +766,12 @@ def fetch_enrichment_parallel(stocks, ann_days=14):
 # =====================================================================
 
 def fetch_popularity_batch(stocks):
-    """批量获取人气排名：东方财富逐只 + 同花顺逐只，双源并行。"""
+    """批量获取人气排名：东方财富逐只 + 同花顺逐只 + 雪球关注排行，三源并行。"""
     print("Fetching popularity rankings ...")
     codes = [s['code'] for s in stocks]
     stock_pairs = [(s['prefix'], s['code']) for s in stocks]
 
-    with ThreadPoolExecutor(max_workers=2) as executor:
+    with ThreadPoolExecutor(max_workers=3) as executor:
         f_ths = executor.submit(
             ths.fetch_popularity_for_stocks, codes, tencent.fetch_daily_kline,
         )
@@ -776,6 +801,8 @@ def fetch_popularity_batch(stocks):
             return result
 
         f_em = executor.submit(_fetch_all_em)
+        f_xq = executor.submit(xueqiu.fetch_popularity_for_stocks, codes)
+
         try:
             em_data = f_em.result(timeout=BATCH_TIMEOUT_MEDIUM)
         except Exception as e:
@@ -786,9 +813,14 @@ def fetch_popularity_batch(stocks):
         except Exception as e:
             print(f"  [WARN] THS popularity batch failed/timeout: {e}")
             ths_data = {}
+        try:
+            xq_data = f_xq.result(timeout=BATCH_TIMEOUT_MEDIUM)
+        except Exception as e:
+            print(f"  [WARN] XQ popularity batch failed/timeout: {e}")
+            xq_data = {}
 
-    print(f"  Eastmoney per-stock: {len(em_data)} stocks, THS per-stock: {len(ths_data)} stocks")
-    return em_data, ths_data
+    print(f"  Eastmoney: {len(em_data)}, THS: {len(ths_data)}, Xueqiu: {len(xq_data)} stocks")
+    return em_data, ths_data, xq_data
 
 
 # =====================================================================
@@ -827,9 +859,11 @@ def _fetch_broken_pool():
 
 @datasource(
     ('em_market', eastmoney.fetch_advance_decline),
+    (None, ths.fetch_advance_decline),
+    (None, legu.fetch_advance_decline),
 )
 def _fetch_advance_decline():
-    """涨跌家数 (仅EM，push2端点)。"""
+    """涨跌家数 (EM优先，同花顺/选股宝备用，乐咕兜底)。"""
     return (0, 0, 0)
 
 
@@ -864,21 +898,35 @@ def fetch_market_sentiment_data():
         sentiment['decline'] = result[1]
         sentiment['flat'] = result[2]
 
-    # 5. 最热题材 (THS)
+    # 5. 乐咕市场活跃度补充数据 (真实涨停/跌停、活跃度)
+    try:
+        legu_data = legu.fetch_market_activity()
+        sentiment['limit_up_real'] = legu_data.get('limit_up_real', 0)
+        sentiment['limit_down_real'] = legu_data.get('limit_down_real', 0)
+        sentiment['market_activity'] = legu_data.get('activity', '')
+        # 如果涨跌家数还未获取到, 用乐咕数据补充
+        if not sentiment['advance'] and legu_data.get('advance'):
+            sentiment['advance'] = legu_data['advance']
+            sentiment['decline'] = legu_data['decline']
+            sentiment['flat'] = legu_data['flat'] + legu_data.get('halt', 0)
+    except Exception as e:
+        logger.debug(f"[LEGU] 市场活跃度获取失败: {e}")
+
+    # 6. 最热题材 (THS)
     heat_info = ths.fetch_top_heat_theme()
     if heat_info:
         sentiment['top_heat_theme'] = heat_info['name']
         sentiment['top_heat_score'] = heat_info['heat_score']
         sentiment['top_heat_detail'] = heat_info['detail']
 
-    # 6. 市场最热概念 (THS)
+    # 7. 市场最热概念 (THS)
     hot_name, hot_chg, hot_lu_num = ths.fetch_market_hot_concept()
     if hot_name:
         sentiment['market_hot_concept'] = hot_name
         sentiment['market_hot_concept_chg'] = hot_chg
         sentiment['market_hot_concept_lu_num'] = hot_lu_num
 
-    # 7. 市场最热行业 (THS)
+    # 8. 市场最热行业 (THS)
     try:
         industry_ranking = ths.fetch_industry_ranking()
         if industry_ranking:

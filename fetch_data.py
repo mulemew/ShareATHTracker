@@ -162,6 +162,10 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
 
         if today_high > true_ath:
             name = rt.get('name', '')
+            # 过滤 ST / *ST 股票
+            if name.upper().startswith('ST') or name.upper().startswith('*ST'):
+                print(f"  [FILTERED] {code} {name} - ST股票，跳过")
+                continue
             new_highs.append({
                 'code': code,
                 'prefix': prefix_map.get(code, 'sz'),
@@ -544,6 +548,8 @@ def assign_driving_concept(new_highs):
             if ic not in board_id_to_name:
                 board_id_to_name[ic] = industry_name
         for bid_str, chg in chg_map.items():
+            if chg is None:
+                continue
             prefix = bid_str[:3]
             if prefix in ('885', '886') and bid_str not in ths_board_pool:
                 name = board_id_to_name.get(bid_str, '')
@@ -695,14 +701,15 @@ def assign_driving_concept(new_highs):
 
     return new_highs, board_ranks_by_name, hottest, persistent_concepts, industry_chg_map, heat_by_name
 def fetch_popularity(new_highs):
-    """Attach popularity rankings from Eastmoney and THS."""
-    em_data, ths_data = aggregator.fetch_popularity_batch(new_highs)
+    """Attach popularity rankings from Eastmoney, THS and Xueqiu."""
+    em_data, ths_data, xq_data = aggregator.fetch_popularity_batch(new_highs)
 
     matched = 0
     for stock in new_highs:
         code = stock['code']
         em = em_data.get(code, {})
         ths_info = ths_data.get(code, {})
+        xq_info = xq_data.get(code, {})
 
         stock['em_rank'] = em.get('em_rank', 0)
         stock['em_rank_change'] = em.get('em_rank_change', 0)
@@ -711,6 +718,12 @@ def fetch_popularity(new_highs):
         stock['ths_rank_change'] = ths_info.get('ths_rank_change', 0)
         stock['ths_hot_value'] = ths_info.get('ths_hot_value', '0')
         stock['ths_analysis'] = ths_info.get('ths_analysis', '')
+
+        stock['xq_rank'] = xq_info.get('xq_rank', 0)
+        stock['xq_follow'] = xq_info.get('xq_follow', 0)
+        stock['xq_tweet'] = xq_info.get('xq_tweet', 0)
+        stock['xq_follow7d'] = xq_info.get('xq_follow7d', 0)
+        stock['xq_rank_change'] = xq_info.get('xq_rank_change', 0)
 
         existing = stock.get('recent_announcements', [])
         if not existing:
@@ -1071,6 +1084,11 @@ def main():
         s.setdefault('ths_rank', 0)
         s.setdefault('ths_hot_value', '0')
         s.setdefault('ths_analysis', '')
+        s.setdefault('xq_rank', 0)
+        s.setdefault('xq_follow', 0)
+        s.setdefault('xq_tweet', 0)
+        s.setdefault('xq_follow7d', 0)
+        s.setdefault('xq_rank_change', 0)
         s.setdefault('popularity_rank', 0)
 
     daily_klines_cache = prefetch_daily_klines(new_highs, days=250)
@@ -1166,6 +1184,8 @@ def main():
         print(f"  Hot boards top5 appended to sentiment_history for {today_date}")
 
     # Save industry index changes
+    aggregator.supplement_industry_chg(industry_chg_map)
+
     industry_chg_file = os.path.join(os.path.dirname(__file__), 'industry_chg.json')
     with open(industry_chg_file, 'w') as f:
         json.dump(industry_chg_map, f, ensure_ascii=False, separators=(',', ':'))

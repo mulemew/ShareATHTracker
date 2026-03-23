@@ -14,3 +14,4 @@ index.html
 baseline_backup/
 mock_data.py
 industry_chg.json
+.xq_rank_cache.json

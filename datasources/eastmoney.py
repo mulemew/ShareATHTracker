@@ -370,58 +370,6 @@ def get_news_cache():
     return _news_cache
 
 
-# --- Concept board rankings ---
-
-def fetch_concept_board_rankings():
-    """Fetch today's concept board rankings from Eastmoney H5 data API.
-    Returns (by_name, by_code).
-    """
-    all_items = []
-    page_size = 100
-    max_pages = 6
-
-    for pn in range(1, max_pages + 1):
-        url = (f'https://emdatah5.eastmoney.com/dc/ZJLX/getZDYLBData'
-               f'?fields=f2,f3,f12,f14&pn={pn}&pz={page_size}'
-               f'&fid=f3&po=1&fs=m:90+t:3')
-        try:
-            r = session.get(url, timeout=TIMEOUT_LONG)
-            data = r.json()
-            items = (data.get('data') or {}).get('diff', [])
-            if isinstance(items, dict):
-                items = list(items.values())
-            if not items:
-                break
-            all_items.extend(items)
-            total = (data.get('data') or {}).get('total', 0)
-            if len(all_items) >= total:
-                break
-        except Exception as e:
-            print(f"  [WARN] Board rankings page {pn} failed: {e}")
-            break
-
-    if not all_items:
-        print("  [WARN] Failed to fetch concept board rankings (0 items)")
-        return {}, {}
-
-    all_items.sort(key=lambda x: x.get('f3', 0) or 0, reverse=True)
-    by_name = {}
-    by_code = {}
-    for rank, it in enumerate(all_items, 1):
-        name = it.get('f14', '')
-        code = it.get('f12', '')
-        pct = float(it.get('f3', 0) or 0)
-        if name:
-            by_name[name] = {'rank': rank, 'change_pct': pct, 'code': code}
-        if code:
-            by_code[code] = {'rank': rank, 'change_pct': pct, 'name': name}
-
-    print(f"  Loaded {len(by_name)} concept board rankings "
-          f"(top: {all_items[0].get('f14','')} {by_name.get(all_items[0].get('f14',''),{}).get('change_pct','?')}%, "
-          f"bottom: {all_items[-1].get('f14','')} {by_name.get(all_items[-1].get('f14',''),{}).get('change_pct','?')}%)")
-    return by_name, by_code
-
-
 # --- Popularity ---
 
 def fetch_popularity_top100():

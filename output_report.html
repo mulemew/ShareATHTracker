@@ -528,7 +528,7 @@ function renderConceptBar(){
 // ===== BOARD BAR (horizontal) =====
 function renderBoardPie(){
   const c=initChart('boardPieChart');if(!c)return;
-  const boards={};DATA.forEach(d=>{boards[d.board]=(boards[d.board]||0)+1});
+  const boards={'主板':0,'创业板':0,'科创板':0};DATA.forEach(d=>{boards[d.board]=(boards[d.board]||0)+1});
   const barData=Object.entries(boards).sort((a,b)=>a[1]-b[1]);
   const colorMap={'主板':C.cyan,'创业板':C.mag,'科创板':C.purple};
   const total=barData.reduce((a,d)=>a+d[1],0);
@@ -649,10 +649,12 @@ const TABLE_COLS=[
   {key:'popularity_rank',label:'热度',fmt:(v,d)=>{
     if(!v||v<=0)return`<span style="color:#555">-</span>`;
     const em=d.em_rank||0,emC=d.em_rank_change||0,ths=d.ths_rank||0,thsC=d.ths_rank_change||0;
+    const xqR=d.xq_rank||0,xqF=d.xq_follow||0,xqT=d.xq_tweet||0,xqC=d.xq_rank_change||0;
     const clr=v<=50?'#ff4444':v<=100?'#ff8800':v<=300?'#ffcc00':'#aaa';
     const arrow=emC>0?`<span style="color:#ff4444;font-size:10px">▲${emC}</span>`:emC<0?`<span style="color:#00cc66;font-size:10px">▼${Math.abs(emC)}</span>`:'';
     const tipParts=['东方财富人气: 第'+em+'名'+(emC>0?' (↑'+emC+')':emC<0?' (↓'+Math.abs(emC)+')':'')];
     if(ths)tipParts.push('同花顺热度: 第'+ths+'名'+(thsC>0?' (↑'+thsC+')':thsC<0?' (↓'+Math.abs(thsC)+')':''));
+    if(xqR)tipParts.push('雪球关注: 第'+xqR+'名'+(xqC>0?' (↑'+xqC+')':xqC<0?' (↓'+Math.abs(xqC)+')':'')+' ('+xqF+'人关注, '+xqT+'条讨论)');
     const tip=tipParts.join('&#10;');
     return`<span class="mono" style="color:${clr};font-weight:700;cursor:help" title="${tip}">${v} ${arrow}</span>`;
   },sort:'num'},

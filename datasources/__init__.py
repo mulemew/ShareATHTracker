@@ -31,6 +31,7 @@ logger = logging.getLogger('datasources')
 
 # 抑制 urllib3 传输层重试日志 — 应用层 @retry 和健康检查已报告最终结果
 logging.getLogger('urllib3.util.retry').setLevel(logging.ERROR)
+logging.getLogger('urllib3.connectionpool').setLevel(logging.ERROR)
 
 
 # =====================================================================

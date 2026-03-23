@@ -76,8 +76,10 @@ def _is_trading_day() -> bool:
     """Check if today is an A-share trading day using Eastmoney/Tencent index data.
     Result is cached per calendar day to avoid repeated API calls."""
     today_str = _now_cst().strftime("%Y-%m-%d")
-    if _trading_day_cache["date"] == today_str:
-        return _trading_day_cache["is_trading"]
+    if _trading_day_cache["date"] == today_str and _trading_day_cache["is_trading"]:
+        # 只缓存"是交易日"的结果；"非交易日"不缓存，下次重新判断
+        # 避免开盘前误判False后整天不再检查
+        return True
 
     # Quick weekend check
     if _now_cst().weekday() >= 5:

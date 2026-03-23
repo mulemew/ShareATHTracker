@@ -882,12 +882,12 @@ def _fetch_broken_pool():
 
 
 @datasource(
-    ('em_market', eastmoney.fetch_advance_decline),
     (None, ths.fetch_advance_decline),
+    ('em_market', eastmoney.fetch_advance_decline),
     (None, legu.fetch_advance_decline),
 )
 def _fetch_advance_decline():
-    """涨跌家数 (EM优先，同花顺/选股宝备用，乐咕兜底)。"""
+    """涨跌家数 (同花顺/选股宝优先，EM备用，乐咕兜底)。"""
     return (0, 0, 0)
 
 
@@ -943,12 +943,31 @@ def fetch_market_sentiment_data():
         sentiment['top_heat_score'] = heat_info['heat_score']
         sentiment['top_heat_detail'] = heat_info['detail']
 
-    # 7. 市场最热概念 (THS)
+    # 7. 市场最热概念 (THS) — 涨停维度 + 涨跌幅维度
+    # 7a. 涨停维度: block_top API (按涨停活跃度)
     hot_name, hot_chg, hot_lu_num = ths.fetch_market_hot_concept()
     if hot_name:
         sentiment['market_hot_concept'] = hot_name
         sentiment['market_hot_concept_chg'] = hot_chg
         sentiment['market_hot_concept_lu_num'] = hot_lu_num
+
+    # 7b. 涨跌幅维度: 概念汇总页 (按板块指数涨幅)
+    try:
+        concept_ranking = ths.fetch_concept_ranking()
+        if concept_ranking:
+            top_concept = concept_ranking[0]
+            sentiment['market_hot_concept_by_chg'] = top_concept[1]
+            sentiment['market_hot_concept_by_chg_pct'] = top_concept[2]
+            concept_summary = ths.get_concept_summary()
+            top_info = concept_summary.get(top_concept[1], {})
+            if top_info:
+                sentiment['market_hot_concept_by_chg_lead_stock'] = top_info.get('lead_stock', '')
+                sentiment['market_hot_concept_by_chg_lead_code'] = top_info.get('lead_code', '')
+                sentiment['market_hot_concept_by_chg_lead_chg'] = top_info.get('lead_chg')
+            print(f"  [THS] 概念涨幅第一: {top_concept[1]} ({top_concept[2]:+.2f}%)"
+                  f"{' · 领涨: ' + top_info.get('lead_stock','') if top_info.get('lead_stock') else ''}")
+    except Exception as e:
+        print(f"  [WARN] Failed to fetch THS concept ranking: {e}")
 
     # 8. 市场最热行业 (THS)
     try:
@@ -957,7 +976,18 @@ def fetch_market_sentiment_data():
             top = industry_ranking[0]
             sentiment['market_hot_industry'] = top[1]
             sentiment['market_hot_industry_chg'] = top[2]
-            print(f"  [THS] 市场最热行业: {top[1]} ({top[2]:+.2f}%)")
+            # Enrich with full summary data (leading stock, net inflow, etc.)
+            summary = ths.get_industry_summary()
+            top_info = summary.get(top[1], {})
+            if top_info:
+                sentiment['market_hot_industry_lead_stock'] = top_info.get('lead_stock', '')
+                sentiment['market_hot_industry_lead_code'] = top_info.get('lead_code', '')
+                sentiment['market_hot_industry_lead_chg'] = top_info.get('lead_chg')
+                sentiment['market_hot_industry_net_inflow'] = top_info.get('net_inflow')
+                sentiment['market_hot_industry_up_count'] = top_info.get('up_count')
+                sentiment['market_hot_industry_down_count'] = top_info.get('down_count')
+            print(f"  [THS] 市场最热行业: {top[1]} ({top[2]:+.2f}%)"
+                  f"{' · 领涨: ' + top_info.get('lead_stock','') if top_info.get('lead_stock') else ''}")
     except Exception as e:
         print(f"  [WARN] Failed to fetch THS industry ranking: {e}")
 

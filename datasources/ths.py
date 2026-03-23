@@ -19,6 +19,7 @@ K线类型编码: 01=前复权日K, 02=后复权日K, 11=前复权周K, 12=后�
 """
 
 import json
+import os
 import re
 
 from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, retry, BATCH_TIMEOUT
@@ -41,13 +42,20 @@ THS_HOT_HEADERS = {
 # Per-scan caches
 _block_top_cache = None        # block_top API 单轮缓存
 _industry_ranking_cache = None # 行业排名单轮缓存
+_industry_summary_cache = None # 行业一览表完整数据 (含领涨股等)
+_concept_ranking_cache = None  # 概念板块涨跌幅排名单轮缓存
+_concept_summary_cache = None  # 概念一览表完整数据 (含领涨股等)
 
 
 def clear_scan_cache():
     """Clear per-scan caches. Call at the start of each scan."""
-    global _block_top_cache, _industry_ranking_cache
+    global _block_top_cache, _industry_ranking_cache, _industry_summary_cache
+    global _concept_ranking_cache, _concept_summary_cache
     _block_top_cache = None
     _industry_ranking_cache = None
+    _industry_summary_cache = None
+    _concept_ranking_cache = None
+    _concept_summary_cache = None
 
 
 # =====================================================================
@@ -619,6 +627,175 @@ def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
 
 # --- Industry ranking ---
 
+# v Cookie generator for THS anti-crawl (q.10jqka.com.cn)
+_THS_V_JS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ths_v.js')
+_ths_v_code = None  # lazily initialized
+
+
+def _get_ths_v_cookie():
+    """Generate THS 'v' cookie value via embedded JS (py_mini_racer).
+    Result is cached for the process lifetime (cookie is time-based, regenerated each call to v()).
+    """
+    global _ths_v_code
+    try:
+        import py_mini_racer
+        if _ths_v_code is None:
+            with open(_THS_V_JS_PATH, 'r', encoding='utf-8') as f:
+                js_content = f.read()
+            _ths_v_code = py_mini_racer.MiniRacer()
+            _ths_v_code.eval(js_content)
+        return _ths_v_code.call('v')
+    except Exception as e:
+        logger.warning(f"[THS] v cookie generation failed: {e}")
+        return None
+
+
+def _fetch_industry_ranking_via_summary():
+    """Fetch industry ranking from THS industry summary page (q.10jqka.com.cn/thshy/).
+    Returns list of (code, name, change_pct) sorted by change_pct descending, or None on failure.
+
+    Side effect: populates _industry_summary_cache with full data (including leading stock etc.)
+    accessible via get_industry_summary().
+
+    Uses the same endpoint as akshare's stock_board_industry_summary_ths,
+    which returns all ~90 industries with change_pct directly (2 HTTP requests).
+    """
+    global _industry_summary_cache
+
+    from io import StringIO
+    from bs4 import BeautifulSoup
+    import pandas as pd
+
+    v_code = _get_ths_v_cookie()
+    if not v_code:
+        return None
+
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                       '(KHTML, like Gecko) Chrome/89.0.4389.90 Safari/537.36',
+        'Cookie': f'v={v_code}',
+    }
+
+    try:
+        # Fetch page 1 to get total pages
+        url = 'http://q.10jqka.com.cn/thshy/index/field/199112/order/desc/page/1/ajax/1/'
+        r = session.get(url, headers=headers, timeout=TIMEOUT_LONG)
+        if r.status_code != 200:
+            logger.warning(f"[THS] industry summary page 1 HTTP {r.status_code}")
+            return None
+
+        soup = BeautifulSoup(r.text, features='lxml')
+        page_info = soup.find(name='span', attrs={'class': 'page_info'})
+        if not page_info:
+            logger.warning("[THS] industry summary: page_info not found (anti-crawl?)")
+            return None
+        total_pages = int(page_info.text.split('/')[1])
+
+        # Collect all page responses (HTML text + parsed soup) to avoid re-fetching
+        page_responses = [(r.text, soup)]
+        for page in range(2, total_pages + 1):
+            url = f'http://q.10jqka.com.cn/thshy/index/field/199112/order/desc/page/{page}/ajax/1/'
+            rp = session.get(url, headers=headers, timeout=TIMEOUT_LONG)
+            if rp.status_code == 200:
+                page_responses.append((rp.text, BeautifulSoup(rp.text, features='lxml')))
+
+        # Parse tables from all pages
+        all_df = pd.DataFrame()
+        for html_text, _ in page_responses:
+            df = pd.read_html(StringIO(html_text))[0]
+            all_df = pd.concat([all_df, df], ignore_index=True)
+
+        # Extract board codes and leading stock codes from href links across all pages
+        # Board: /thshy/detail/code/881105/  -> industry code
+        # Lead stock: /stockpage.10jqka.com.cn/600792/ -> stock code
+        code_map = {}        # {industry_name: board_code}
+        lead_code_map = {}   # {lead_stock_name: stock_code}
+        for _, page_soup in page_responses:
+            table = page_soup.find('table')
+            if not table or not table.find('tbody'):
+                continue
+            for tr in table.find('tbody').find_all('tr'):
+                tds = tr.find_all('td')
+                if len(tds) < 12:
+                    continue
+                # td[1]: board name + link with board code
+                board_link = tds[1].find('a', href=True)
+                if board_link:
+                    bm = re.search(r'/thshy/detail/code/(\d+)/', board_link['href'])
+                    if bm:
+                        code_map[board_link.text.strip()] = bm.group(1)
+                # td[9]: lead stock name + link with stock code
+                lead_link = tds[9].find('a', href=True)
+                if lead_link:
+                    lm = re.search(r'/(\d{6})/', lead_link['href'])
+                    if lm:
+                        lead_code_map[lead_link.text.strip()] = lm.group(1)
+
+        # Normalize column names (may vary: '涨跌幅(%)' or '涨跌幅')
+        chg_col = [c for c in all_df.columns if '涨跌幅' in str(c)][0]
+        # Find leading stock change column (the second '涨跌幅' column)
+        chg_cols = [c for c in all_df.columns if '涨跌幅' in str(c)]
+        lead_chg_col = chg_cols[1] if len(chg_cols) > 1 else None
+        name_col = '板块'
+
+        # Build results and full summary
+        results = []
+        summary = {}  # {industry_name: {code, chg, volume, amount, net_inflow, up, down, avg_price, lead_stock, lead_price, lead_chg}}
+        for _, row in all_df.iterrows():
+            name = str(row[name_col]).strip()
+            try:
+                chg = float(row[chg_col])
+            except (ValueError, TypeError):
+                continue
+            code = code_map.get(name, '')
+            results.append((code, name, round(chg, 2)))
+
+            # Build full summary entry
+            entry = {
+                'code': code,
+                'name': name,
+                'chg_pct': round(chg, 2),
+            }
+            # Safely extract optional columns
+            for col, key in [
+                ('总成交量', 'volume'), ('总成交额', 'amount'), ('净流入', 'net_inflow'),
+                ('上涨家数', 'up_count'), ('下跌家数', 'down_count'), ('均价', 'avg_price'),
+            ]:
+                matching = [c for c in all_df.columns if col in str(c)]
+                if matching:
+                    try:
+                        entry[key] = float(row[matching[0]])
+                    except (ValueError, TypeError):
+                        pass
+            # Leading stock
+            lead_cols = [c for c in all_df.columns if '领涨股' in str(c) and '最新价' not in str(c) and '涨跌幅' not in str(c)]
+            if lead_cols:
+                lead_name = str(row[lead_cols[0]]).strip()
+                entry['lead_stock'] = lead_name
+                entry['lead_code'] = lead_code_map.get(lead_name, '')
+            price_cols = [c for c in all_df.columns if '最新价' in str(c)]
+            if price_cols:
+                try:
+                    entry['lead_price'] = float(row[price_cols[0]])
+                except (ValueError, TypeError):
+                    pass
+            if lead_chg_col is not None:
+                try:
+                    entry['lead_chg'] = float(row[lead_chg_col])
+                except (ValueError, TypeError):
+                    pass
+
+            summary[name] = entry
+
+        results.sort(key=lambda x: x[2], reverse=True)
+        _industry_summary_cache = summary
+        return results
+
+    except Exception as e:
+        logger.warning(f"[THS] industry summary fetch failed: {e}")
+        return None
+
+
 THS_INDUSTRY_CODES = [
     '881101','881102','881103','881105','881107','881108','881109','881112',
     '881114','881115','881116','881117','881118','881121','881122','881123',
@@ -635,14 +812,10 @@ THS_INDUSTRY_CODES = [
 ]
 
 
-def fetch_industry_ranking():
-    """Fetch all THS industry boards (881xxx) sorted by change_pct (cached per scan).
+def _fetch_industry_ranking_via_time():
+    """Fallback: fetch industry ranking via v4/time API (84 individual requests).
     Returns list of (code, name, change_pct) sorted descending.
     """
-    global _industry_ranking_cache
-    if _industry_ranking_cache is not None:
-        return _industry_ranking_cache
-
     from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 
     def _fetch_one(code):
@@ -677,18 +850,225 @@ def fetch_industry_ranking():
                 except Exception as e:
                     logger.warning(f"THS industry fetch failed for {futures[f]}: {e}")
         except TimeoutError:
-            print(f"  [WARN] fetch_industry_ranking timeout ({BATCH_TIMEOUT['mini']}s): {len(results)}/{len(THS_INDUSTRY_CODES)} fetched")
+            print(f"  [WARN] fetch_industry_ranking fallback timeout ({BATCH_TIMEOUT['mini']}s): "
+                  f"{len(results)}/{len(THS_INDUSTRY_CODES)} fetched")
             for f in futures:
                 if not f.done():
                     f.cancel()
     results.sort(key=lambda x: x[2], reverse=True)
-    print(f"  [THS] 行业板块排名: 获取{len(results)}/{len(THS_INDUSTRY_CODES)}个行业")
-    if results:
+    return results
+
+
+def fetch_industry_ranking():
+    """Fetch all THS industry boards sorted by change_pct (cached per scan).
+    Returns list of (code, name, change_pct) sorted descending.
+
+    Primary: THS industry summary page (2 requests, direct change_pct).
+    Fallback: v4/time API per board (84 requests, calculate change_pct from intraday data).
+    """
+    global _industry_ranking_cache
+    if _industry_ranking_cache is not None:
+        return _industry_ranking_cache
+
+    # Primary: summary page
+    results = _fetch_industry_ranking_via_summary()
+    if results and len(results) > 0:
+        source = 'summary'
+    else:
+        # Fallback: v4/time per-board
+        print("  [THS] industry summary unavailable, falling back to v4/time API")
+        results = _fetch_industry_ranking_via_time()
+        source = 'v4/time'
+
+    print(f"  [THS] 行业板块排名({source}): 获取{len(results)}个行业")
+    if len(results) >= 3:
         print(f"  [THS] Top3: {results[0][1]}({results[0][2]:+.2f}%), "
               f"{results[1][1]}({results[1][2]:+.2f}%), "
               f"{results[2][1]}({results[2][2]:+.2f}%)")
     _industry_ranking_cache = results
     return results
+
+
+def get_industry_summary():
+    """Return full industry summary data (cached, populated by fetch_industry_ranking).
+
+    Must call fetch_industry_ranking() first to populate the cache.
+
+    Returns:
+        dict {industry_name: {code, name, chg_pct, volume, amount, net_inflow,
+              up_count, down_count, avg_price, lead_stock, lead_price, lead_chg}}
+        or empty dict if summary data unavailable (e.g. fallback to v4/time was used).
+    """
+    return _industry_summary_cache or {}
+
+
+# --- Concept ranking (data.10jqka.com.cn/funds/gnzjl) ---
+
+def _fetch_concept_ranking_via_summary():
+    """Fetch concept board ranking from THS concept fund flow page.
+    URL: data.10jqka.com.cn/funds/gnzjl/field/tradezdf/order/desc/page/1/ajax/1/free/1/
+    Returns list of (code, name, change_pct) sorted by change_pct descending, or None on failure.
+
+    Side effect: populates _concept_summary_cache with full data.
+
+    Only fetches the first page (top 50 concepts by change_pct) — 1 HTTP request.
+    Requires v cookie for anti-crawl.
+    """
+    global _concept_summary_cache
+
+    from io import StringIO
+    from bs4 import BeautifulSoup
+    import pandas as pd
+
+    v_code = _get_ths_v_cookie()
+    if not v_code:
+        return None
+
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                       '(KHTML, like Gecko) Chrome/89.0.4389.90 Safari/537.36',
+        'Cookie': f'v={v_code}',
+        'Referer': 'https://data.10jqka.com.cn/',
+    }
+
+    try:
+        url = 'https://data.10jqka.com.cn/funds/gnzjl/field/tradezdf/order/desc/page/1/ajax/1/free/1/'
+        r = session.get(url, headers=headers, timeout=TIMEOUT_LONG)
+        if r.status_code != 200:
+            logger.warning(f"[THS] concept fund flow page HTTP {r.status_code}")
+            return None
+
+        soup = BeautifulSoup(r.text, features='lxml')
+
+        # Parse table via pandas
+        try:
+            df = pd.read_html(StringIO(r.text))[0]
+        except (ValueError, IndexError):
+            logger.warning("[THS] concept fund flow: failed to parse HTML table")
+            return None
+
+        if len(df) == 0:
+            return None
+
+        # Extract board codes and leading stock codes from href links
+        code_map = {}        # {concept_name: board_code}
+        lead_code_map = {}   # {lead_stock_name: stock_code}
+        table = soup.find('table')
+        if table and table.find('tbody'):
+            for tr in table.find('tbody').find_all('tr'):
+                tds = tr.find_all('td')
+                if len(tds) < 8:
+                    continue
+                # td[1]: concept name + link with board code
+                board_link = tds[1].find('a', href=True)
+                if board_link:
+                    bm = re.search(r'/gn/detail/code/(\d+)/', board_link.get('href', ''))
+                    if bm:
+                        code_map[board_link.text.strip()] = bm.group(1)
+                # Leading stock: search later tds for stock page link
+                for td in tds[7:]:
+                    lead_link = td.find('a', href=True)
+                    if lead_link and re.search(r'/(\d{6})/', lead_link.get('href', '')):
+                        lm = re.search(r'/(\d{6})/', lead_link['href'])
+                        if lm:
+                            lead_code_map[lead_link.text.strip()] = lm.group(1)
+                        break
+
+        # Columns: 序号, 行业(=概念名), 行业指数, 涨跌幅, 流入资金(亿), 流出资金(亿), 净额(亿), 公司家数, 领涨股, 涨跌幅.1, 当前价(元)
+        # Note: column name says "行业" but this is the concept board name
+        chg_cols = [c for c in df.columns if '涨跌幅' in str(c)]
+        if not chg_cols:
+            logger.warning("[THS] concept fund flow: no '涨跌幅' column found")
+            return None
+        chg_col = chg_cols[0]
+        lead_chg_col = chg_cols[1] if len(chg_cols) > 1 else None
+        name_col = '行业'  # gnzjl uses '行业' as column name for concept boards
+
+        results = []
+        summary = {}
+        for _, row in df.iterrows():
+            name = str(row.get(name_col, '')).strip()
+            if not name or name == 'nan':
+                continue
+            chg_str = str(row.get(chg_col, '')).replace('%', '').strip()
+            try:
+                chg = float(chg_str)
+            except (ValueError, TypeError):
+                continue
+            code = code_map.get(name, '')
+            results.append((code, name, round(chg, 2)))
+
+            entry = {
+                'code': code,
+                'name': name,
+                'chg_pct': round(chg, 2),
+            }
+            # Net inflow
+            net_cols = [c for c in df.columns if '净额' in str(c)]
+            if net_cols:
+                try:
+                    entry['net_inflow'] = float(row[net_cols[0]])
+                except (ValueError, TypeError):
+                    pass
+            # Company count
+            count_cols = [c for c in df.columns if '公司家数' in str(c)]
+            if count_cols:
+                try:
+                    entry['company_count'] = int(row[count_cols[0]])
+                except (ValueError, TypeError):
+                    pass
+            # Leading stock
+            lead_cols = [c for c in df.columns if '领涨股' in str(c)]
+            if lead_cols:
+                lead_name = str(row[lead_cols[0]]).strip()
+                if lead_name and lead_name != 'nan':
+                    entry['lead_stock'] = lead_name
+                    entry['lead_code'] = lead_code_map.get(lead_name, '')
+            if lead_chg_col is not None:
+                lead_chg_str = str(row.get(lead_chg_col, '')).replace('%', '').strip()
+                try:
+                    entry['lead_chg'] = float(lead_chg_str)
+                except (ValueError, TypeError):
+                    pass
+
+            summary[name] = entry
+
+        results.sort(key=lambda x: x[2], reverse=True)
+        _concept_summary_cache = summary
+        return results
+
+    except Exception as e:
+        logger.warning(f"[THS] concept fund flow fetch failed: {e}")
+        return None
+
+
+def fetch_concept_ranking():
+    """Fetch THS concept boards sorted by change_pct (cached per scan).
+    Returns list of (code, name, change_pct) sorted descending, top ~30.
+    """
+    global _concept_ranking_cache
+    if _concept_ranking_cache is not None:
+        return _concept_ranking_cache
+
+    results = _fetch_concept_ranking_via_summary()
+    if results and len(results) > 0:
+        print(f"  [THS] 概念板块涨跌排名: 获取{len(results)}个概念")
+        if len(results) >= 3:
+            print(f"  [THS] 概念Top3: {results[0][1]}({results[0][2]:+.2f}%), "
+                  f"{results[1][1]}({results[1][2]:+.2f}%), "
+                  f"{results[2][1]}({results[2][2]:+.2f}%)")
+        _concept_ranking_cache = results
+    else:
+        print("  [THS] 概念板块涨跌排名: 获取失败 (v cookie生成失败或页面无法访问)")
+        _concept_ranking_cache = []
+    return _concept_ranking_cache
+
+
+def get_concept_summary():
+    """Return full concept summary data (cached, populated by fetch_concept_ranking).
+    Returns dict {concept_name: {code, name, chg_pct, ...}} or empty dict.
+    """
+    return _concept_summary_cache or {}
 
 
 # --- Limit-up/down/broken pools (for sentiment) ---
@@ -710,7 +1090,7 @@ def _fetch_pool_paginated(base_path, date_str=None):
     page = 1
     while True:
         url = (f'https://data.10jqka.com.cn/dataapi/limit_up/{base_path}/'
-               f'?page={page}&limit={_PAGE_SIZE}&filter=HS')
+               f'?page={page}&limit={_PAGE_SIZE}')
         if date_str:
             url += f'&date={date_str}'
         r = session.get(url, timeout=TIMEOUT, headers=THS_DATA_HEADERS)
@@ -749,12 +1129,44 @@ def fetch_limit_up_pool(date_str=None):
         ValueError: 网络通但接口返回空数据
     """
     items = _fetch_pool_paginated('limit_up_pool', date_str)
-    consecutive = [s for s in items if s.get('high_days', '首板') != '首板']
+
+    # 连板判断: 优先用 high_days_value (数值, >1 为连板)
+    # 若该字段缺失/None, 回退到 is_again_limit 字段
+    consecutive = 0
+    for s in items:
+        hdv = s.get('high_days_value')
+        if hdv is not None:
+            try:
+                if int(hdv) >= 2:
+                    consecutive += 1
+                    continue
+            except (ValueError, TypeError):
+                pass
+        # fallback: is_again_limit (1=连板)
+        if s.get('is_again_limit') == 1:
+            consecutive += 1
+
+    # 若涨停池接口连板数为 0, 尝试从 block_top 的 stock_list 补充
+    if consecutive == 0 and not date_str:
+        try:
+            boards = _get_block_top()
+            seen = set()
+            for b in boards:
+                for stk in b.get('stock_list', []):
+                    cn = stk.get('continue_num', 0)
+                    code = stk.get('code', '')
+                    if cn and cn >= 2 and code not in seen:
+                        seen.add(code)
+            if seen:
+                consecutive = len(seen)
+        except Exception:
+            pass
+
     label = f"date={date_str}" if date_str else "today"
     pages = (len(items) + _PAGE_SIZE - 1) // _PAGE_SIZE
     extra = f" ({pages}页)" if pages > 1 else ""
-    print(f"  [THS] 涨停池 ({label}): {len(items)}只{extra}, 连板: {len(consecutive)}只")
-    return len(items), len(consecutive)
+    print(f"  [THS] 涨停池 ({label}): {len(items)}只{extra}, 连板: {consecutive}只")
+    return len(items), consecutive
 
 
 def fetch_limit_down_pool(date_str=None):
@@ -901,9 +1313,7 @@ def fetch_advance_decline():
         else:
             flat += count
 
-    # 停牌股计入 flat，与东财主源口径一致
-    flat += halt
-
+    # 停牌股不计入涨跌平统计
     print(f"  [THS/选股宝] 涨跌家数: 涨={advance}, 跌={decline}, 平={flat} "
-          f"(总={total}, 其中停牌{halt}计入平)")
+          f"(总={total}, 停牌{halt}不计入)")
     return advance, decline, flat

@@ -105,5 +105,4 @@ def fetch_advance_decline():
         (advance, decline, flat)
     """
     data = fetch_market_activity()
-    flat = data['flat'] + data['halt']  # 停牌计入 flat, 与 EM/THS 保持一致
-    return (data['advance'], data['decline'], flat)
+    return (data['advance'], data['decline'], data['flat'])  # 停牌不计入

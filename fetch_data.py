@@ -871,22 +871,37 @@ def ensure_sentiment_history():
             history = []
 
     if not _initialized:
-        # 直接尝试回补，不依赖健康检查预判（海外服务器健康检查可能误判）
-        # 连续失败超过阈值时提前终止，避免无效请求
+        # 通过上证指数日K线获取真实交易日历，避免对非交易日发无效请求
+        trading_dates = set()
+        try:
+            ref_klines = aggregator.fetch_daily_kline('sh', '000001', days=45)
+            if ref_klines:
+                trading_dates = {k[0] for k in ref_klines}  # k[0] = 'YYYY-MM-DD'
+                logger.info(f"[backfill] 获取交易日历: {len(trading_dates)} 个交易日")
+        except Exception as e:
+            logger.warning(f"[backfill] 无法获取交易日历，回退到工作日模式: {e}")
+
         existing_dates = {e['date'] for e in history}
         backfill_count = 0
         backfill_errors = 0
         consecutive_failures = 0
         max_consecutive_failures = 5
         d = date.today() - timedelta(days=1)
-        end_d = date.today() - timedelta(days=45)  # ~30 trading days
+        end_d = date.today() - timedelta(days=60)  # 足够覆盖~30个交易日(含长假)
         while d > end_d:
             if consecutive_failures >= max_consecutive_failures:
                 logger.info(f"[backfill] 连续 {max_consecutive_failures} 次失败，提前终止回补")
                 break
-            if d.weekday() < 5:
-                d_iso = d.strftime('%Y-%m-%d')
-                d_compact = d.strftime('%Y%m%d')
+            d_iso = d.strftime('%Y-%m-%d')
+            d_compact = d.strftime('%Y%m%d')
+
+            # 判断是否为交易日
+            if trading_dates:
+                is_trading_day = d_iso in trading_dates
+            else:
+                is_trading_day = d.weekday() < 5  # 无日历时回退到工作日
+
+            if is_trading_day:
                 rec = next((e for e in history if e['date'] == d_iso), None)
                 needs_backfill = d_iso not in existing_dates or (rec and 'cycle_score' not in rec)
                 needs_hot_boards = rec and 'hot_boards' not in rec and not needs_backfill

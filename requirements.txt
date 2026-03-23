@@ -4,3 +4,4 @@ pandas>=1.5
 fastapi>=0.110
 uvicorn[standard]>=0.29
 apscheduler>=3.10
+beautifulsoup4>=4.12

@@ -397,29 +397,26 @@ def fetch_popularity_top100():
     return result
 
 
+@retry(retries=2, delay=0.5, default={})
 def fetch_stock_rank(prefix, code):
     """Fetch Eastmoney per-stock rank.
     Returns dict with em_rank and em_rank_change.
     """
     sc = f'{"SH" if prefix == "sh" else "SZ"}{code}'
-    try:
-        url = 'https://emappdata.eastmoney.com/stockrank/getCurrentList'
-        payload = {
-            'appId': 'appId01',
-            'globalId': '786e4c21-70dc-435a-93bb-38',
-            'srcSecurityCode': sc
-        }
-        r = session.post(url, json=payload, timeout=TIMEOUT)
-        data = r.json().get('data', [])
-        if not data:
-            return {}
-        latest_rank = data[-1].get('rank', 0)
-        first_rank = data[0].get('rank', 0)
-        rank_change = first_rank - latest_rank
-        return {'em_rank': latest_rank, 'em_rank_change': rank_change}
-    except Exception as e:
-        logger.warning(f"EM stock rank failed for {code}: {e}")
+    url = 'https://emappdata.eastmoney.com/stockrank/getCurrentList'
+    payload = {
+        'appId': 'appId01',
+        'globalId': '786e4c21-70dc-435a-93bb-38',
+        'srcSecurityCode': sc
+    }
+    r = session.post(url, json=payload, timeout=TIMEOUT)
+    data = r.json().get('data', [])
+    if not data:
         return {}
+    latest_rank = data[-1].get('rank', 0)
+    first_rank = data[0].get('rank', 0)
+    rank_change = first_rank - latest_rank
+    return {'em_rank': latest_rank, 'em_rank_change': rank_change}
 
 
 # --- Advance/Decline counts ---

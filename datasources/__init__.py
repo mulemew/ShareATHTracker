@@ -29,6 +29,9 @@ from urllib3.util.retry import Retry
 
 logger = logging.getLogger('datasources')
 
+# 抑制 urllib3 传输层重试日志 — 应用层 @retry 和健康检查已报告最终结果
+logging.getLogger('urllib3.util.retry').setLevel(logging.ERROR)
+
 
 # =====================================================================
 #  错误分类 — 所有模块统一使用
@@ -58,6 +61,10 @@ def classify_error(e):
         return "连接超时(服务器不可达)"
     if isinstance(e, (ReadTimeout, Timeout)):
         return "读取超时(响应过慢)"
+    # concurrent.futures.TimeoutError (Python 3.11+ 是 builtin TimeoutError 的别名,
+    # 而 TimeoutError 继承 OSError) — 必须在 OSError 之前检查
+    if type(e).__name__ == 'TimeoutError' and not isinstance(e, (ReqConnErr, Timeout)):
+        return "批量任务超时(线程池等待超限)"
     if isinstance(e, (ReqConnErr, ConnectionError, OSError)):
         msg = str(e)
         if 'Name or service not known' in msg or 'getaddrinfo' in msg:

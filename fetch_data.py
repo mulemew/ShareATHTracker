@@ -558,17 +558,15 @@ def assign_driving_concept(new_highs):
             if ic not in board_id_to_name:
                 board_id_to_name[ic] = industry_name
         for bid_str, chg in chg_map.items():
-            if chg is None:
-                continue
             prefix = bid_str[:3]
             if prefix in ('885', '886') and bid_str not in ths_board_pool:
                 name = board_id_to_name.get(bid_str, '')
-                if name:
+                if name and chg is not None:
                     ths_board_pool[bid_str] = {'name': name, 'chg': chg}
             elif prefix in ('881', '884') and bid_str not in ths_industry_pool:
                 name = board_id_to_name.get(bid_str, '')
                 if name:
-                    ths_industry_pool[bid_str] = {'name': name, 'chg': chg}
+                    ths_industry_pool[bid_str] = {'name': name, 'chg': chg if chg is not None else 0.0}
 
     sorted_boards = sorted(ths_board_pool.items(), key=lambda x: x[1]['chg'], reverse=True)
     board_ranks_by_name = {}
@@ -912,6 +910,9 @@ def ensure_sentiment_history():
             if is_trading_day:
                 rec = next((e for e in history if e['date'] == d_iso), None)
                 needs_backfill = d_iso not in existing_dates or (rec and 'cycle_score' not in rec)
+                # 也重新回填缺少涨跌比的旧记录 (历史遗留: 早期回填未获取涨跌家数)
+                if not needs_backfill and rec and not rec.get('advance_decline_ratio'):
+                    needs_backfill = True
                 needs_hot_boards = rec and 'hot_boards' not in rec and not needs_backfill
                 if needs_backfill:
                     try:
@@ -921,13 +922,23 @@ def ensure_sentiment_history():
                             broken, clu = raw['broken_limit_up'], raw['consecutive_limit_up']
                             total = lu + broken
                             br = round(broken / total * 100, 1) if total > 0 else 0
+                            advance = raw.get('advance', 0)
+                            decline = raw.get('decline', 0)
+                            if decline > 0:
+                                adr = round(advance / decline, 2)
+                            elif advance > 0:
+                                adr = 99.0
+                            else:
+                                adr = 1.0
                             s = {'limit_up': lu, 'limit_down': ld, 'broken_limit_up': broken,
-                                 'broken_rate': br, 'consecutive_limit_up': clu}
+                                 'broken_rate': br, 'consecutive_limit_up': clu,
+                                 'advance_decline_ratio': adr}
                             sc = detect_market_cycle_score(s)
                             phase, _ = detect_market_cycle(s)
                             entry = {'date': d_iso, 'cycle_phase': phase, 'cycle_score': sc,
                                      'limit_up': lu, 'limit_down': ld, 'broken_limit_up': broken,
-                                     'broken_rate': br, 'consecutive_limit_up': clu}
+                                     'broken_rate': br, 'consecutive_limit_up': clu,
+                                     'advance_decline_ratio': adr}
                             # 尝试拉取当天热门题材 top5
                             try:
                                 from datasources import ths as _ths

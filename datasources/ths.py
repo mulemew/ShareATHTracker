@@ -510,6 +510,8 @@ def fetch_hot_boards_for_date(date_str):
 _ths_yesterday_cache = {'date': '', 'data': {}}
 
 
+@retry(retries=1, delay=0.5, default={'ths_rank': 0, 'ths_rank_change': 0,
+       'ths_hot_value': '0', 'ths_analysis': '', 'ths_news': []})
 def fetch_stock_rank(code, today_str, yesterday_str, yesterday_rank_cached=None):
     """Fetch THS hot rank for a single stock (today + yesterday for rank change).
     Returns dict with ths_rank, ths_rank_change, ths_hot_value, ths_news.
@@ -517,35 +519,31 @@ def fetch_stock_rank(code, today_str, yesterday_str, yesterday_rank_cached=None)
     result = {'ths_rank': 0, 'ths_rank_change': 0, 'ths_hot_value': '0',
               'ths_analysis': '', 'ths_news': []}
 
-    try:
-        url = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
-               f'?con=index&act=getIndexData&stockCode={code}&date={today_str}')
-        r = session.get(url, headers=THS_HOT_HEADERS, timeout=TIMEOUT)
-        data = r.json().get('data', {})
-        if not isinstance(data, dict):
-            return result
-        info = data.get('stockInfo', {})
-        today_rank = int(info.get('hotRank', 0))
-        result['ths_rank'] = today_rank
-        result['ths_hot_value'] = info.get('volume', '0')
-
-        # Extract news titles
-        news_section = data.get('news', {})
-        news_items = []
-        for n in news_section.get('news', []):
-            title = n.get('title', '').strip()
-            source = n.get('source', '').strip()
-            if title:
-                news_items.append(f'[{source}] {title}' if source else title)
-        for e in news_section.get('event', []):
-            title = e.get('title', '').strip()
-            cate = e.get('cateName', '').strip()
-            if title:
-                news_items.append(f'[{cate}] {title}' if cate else title)
-        result['ths_news'] = news_items
-    except Exception as e:
-        logger.warning(f"THS stock rank fetch failed for {code}: {e}")
+    url = (f'https://eq.10jqka.com.cn/earlyInterpret/index.php'
+           f'?con=index&act=getIndexData&stockCode={code}&date={today_str}')
+    r = session.get(url, headers=THS_HOT_HEADERS, timeout=TIMEOUT)
+    data = r.json().get('data', {})
+    if not isinstance(data, dict):
         return result
+    info = data.get('stockInfo', {})
+    today_rank = int(info.get('hotRank', 0))
+    result['ths_rank'] = today_rank
+    result['ths_hot_value'] = info.get('volume', '0')
+
+    # Extract news titles
+    news_section = data.get('news', {})
+    news_items = []
+    for n in news_section.get('news', []):
+        title = n.get('title', '').strip()
+        source = n.get('source', '').strip()
+        if title:
+            news_items.append(f'[{source}] {title}' if source else title)
+    for e in news_section.get('event', []):
+        title = e.get('title', '').strip()
+        cate = e.get('cateName', '').strip()
+        if title:
+            news_items.append(f'[{cate}] {title}' if cate else title)
+    result['ths_news'] = news_items
 
     # Rank change
     if today_rank > 0 and yesterday_str:
@@ -1129,28 +1127,35 @@ def fetch_limit_up_pool(date_str=None):
     """
     items = _fetch_pool_paginated('limit_up_pool', date_str)
 
-    # 连板判断: 优先用 high_days_value (数值, >1 为连板)
-    # 若该字段缺失/None, 回退到 is_again_limit 字段
+    # 连板判断: high_days_value (数值, >=2 为连板)
+    # 截至 2026-03, 该字段始终返回 null, 实际连板数据由 block_top 的 continue_num 补充
+    # is_again_limit / change_tag=LIMIT_BACK 表示"日内回封板"(炸板后重新封住), 不是连板
     consecutive = 0
+    has_hdv = False
     for s in items:
         hdv = s.get('high_days_value')
         if hdv is not None:
+            has_hdv = True
             try:
                 if int(hdv) >= 2:
                     consecutive += 1
-                    continue
             except (ValueError, TypeError):
                 pass
-        # fallback: is_again_limit (1=连板)
-        if s.get('is_again_limit') == 1:
-            consecutive += 1
 
-    # 若涨停池接口连板数为 0, 尝试从 block_top 的 stock_list 补充
-    if consecutive == 0 and not date_str:
+    # high_days_value 全部缺失时, 从 block_top 的 stock_list 补充连板数据
+    # block_top 支持 date 参数, 当日和历史均可查询
+    if not has_hdv:
         try:
-            boards = _get_block_top()
+            if date_str:
+                # 历史查询: 直接请求带 date 的 block_top
+                bt_url = f'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS&date={date_str}'
+                bt_r = session.get(bt_url, timeout=TIMEOUT_LONG, headers=THS_DATA_HEADERS)
+                bt_boards = bt_r.json().get('data', [])
+            else:
+                # 当日: 复用缓存
+                bt_boards = _get_block_top()
             seen = set()
-            for b in boards:
+            for b in bt_boards:
                 for stk in b.get('stock_list', []):
                     cn = stk.get('continue_num', 0)
                     code = stk.get('code', '')
@@ -1158,6 +1163,7 @@ def fetch_limit_up_pool(date_str=None):
                         seen.add(code)
             if seen:
                 consecutive = len(seen)
+                logger.debug(f"[THS] 连板数由 block_top 补充: {consecutive}只")
         except Exception:
             pass
 
@@ -1197,12 +1203,13 @@ def fetch_broken_pool(date_str=None):
 
 
 def fetch_sentiment_for_date(date_str):
-    """获取指定历史日期的涨停/跌停/炸板数据 (THS源)。
+    """获取指定历史日期的涨停/跌停/炸板/涨跌家数 (THS源)。
 
     Args:
         date_str: 日期字符串，格式 YYYYMMDD
     Returns:
-        dict with limit_up, limit_down, broken_limit_up, consecutive_limit_up
+        dict with limit_up, limit_down, broken_limit_up, consecutive_limit_up,
+        advance, decline
         or None if the date has no data (non-trading day).
     """
     try:
@@ -1225,11 +1232,20 @@ def fetch_sentiment_for_date(date_str):
     except Exception:
         pass
 
+    # 历史涨跌家数 (选股宝 pcp_distribution 支持 date 参数)
+    advance, decline = 0, 0
+    try:
+        advance, decline, _ = fetch_advance_decline(date_str)
+    except Exception:
+        pass
+
     return {
         'limit_up': limit_up,
         'limit_down': limit_down,
         'broken_limit_up': broken_limit_up,
         'consecutive_limit_up': consecutive_limit_up,
+        'advance': advance,
+        'decline': decline,
     }
 
 
@@ -1279,40 +1295,30 @@ XGB_HEADERS = {
 }
 
 
-def fetch_advance_decline():
+def fetch_advance_decline(date_str=None):
     """通过选股宝 (flash-api.xuangubao.cn, 同花顺旗下) 获取全市场涨跌家数。
-    数据覆盖沪深京全部A股。停牌股计入 flat，与东财主源口径一致。
+    统一使用 line 接口 (分时涨跌曲线, 取最新值), 当日和历史口径一致。
+    与乐咕数据吻合, 覆盖沪深京全部 A 股。
+
+    Args:
+        date_str: 可选, 历史日期 YYYYMMDD 格式。为 None 时获取当日数据。
     Returns (advance, decline, flat) or raises on failure.
     """
-    url = 'https://flash-api.xuangubao.cn/api/market_indicator/pcp_distribution'
-    r = session.get(url, headers=XGB_HEADERS, timeout=TIMEOUT)
-    data = r.json()
-    if data.get('code') != 20000 or not data.get('data'):
-        raise ValueError(f"选股宝 pcp_distribution 返回异常: code={data.get('code')}")
+    url = 'https://flash-api.xuangubao.cn/api/market_indicator/line'
+    params = {'fields': 'rise_count,fall_count'}
+    if date_str:
+        params['date'] = f'{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}'
+    r = session.get(url, params=params, headers=XGB_HEADERS, timeout=TIMEOUT)
+    data = r.json().get('data', [])
+    if not data:
+        label = f"date={date_str}" if date_str else "today"
+        raise ValueError(f"选股宝 line 返回空 ({label})")
 
-    dist = data['data']
-    total = dist.get('total_count', 0)
-    halt = dist.get('halt_count', 0)
+    last = data[-1]
+    advance = last.get('rise_count', 0)
+    decline = last.get('fall_count', 0)
+    flat = 0  # line 接口不含平盘数, 对涨跌比计算无影响
 
-    advance = 0
-    decline = 0
-    flat = 0
-    for key, count in dist.items():
-        if key in ('total_count', 'halt_count', 'limit_up_count', 'limit_down_count',
-                    'st_limit_up_count', 'st_limit_down_count', 'ts'):
-            continue
-        try:
-            pct = int(key)
-        except (ValueError, TypeError):
-            continue
-        if pct > 0:
-            advance += count
-        elif pct < 0:
-            decline += count
-        else:
-            flat += count
-
-    # 停牌股不计入涨跌平统计
-    logger.info(f"[THS/选股宝] 涨跌家数: 涨={advance}, 跌={decline}, 平={flat} "
-          f"(总={total}, 停牌{halt}不计入)")
+    label = f"date={date_str}" if date_str else "today"
+    logger.info(f"[THS/选股宝] 涨跌家数({label}): 涨={advance}, 跌={decline}")
     return advance, decline, flat

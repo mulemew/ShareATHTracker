@@ -9,7 +9,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
-from datasources import session, TIMEOUT_LONG, logger, BATCH_TIMEOUT, classify_error
+from datasources import session, TIMEOUT_LONG, logger, BATCH_TIMEOUT, classify_error, retry
 
 # --- Headers ---
 XQ_HEADERS = {
@@ -50,6 +50,7 @@ def _save_ranks(rank_map):
         logger.warning(f"[XQ] Failed to save rank cache: {e}")
 
 
+@retry(retries=2, delay=1, backoff=2, default={})
 def _fetch_field(order_by, field_name, max_pages=30):
     """获取雪球 screener 排行某个字段的值，返回 {code: value} 字典。"""
     result = {}
@@ -81,7 +82,10 @@ def _fetch_field(order_by, field_name, max_pages=30):
             if len(result) >= total:
                 break
         except Exception as e:
-            logger.warning(f"[XQ] screener {order_by} page {page} failed: {e}")
+            if page == 1:
+                # 第一页就失败 → 接口不可用, 抛出让 @retry 重试
+                raise
+            logger.warning(f"[XQ] screener {order_by} page {page} 失败: {classify_error(e)}, 已获取{len(result)}条")
             break
     return result
 

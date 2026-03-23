@@ -569,10 +569,11 @@ def supplement_industry_chg(industry_chg_map):
             return 0
         supplemented = 0
         for _code, name, chg_pct in ranking:
-            if name in industry_chg_map and industry_chg_map[name] == 0.0 and chg_pct != 0.0:
+            existing = industry_chg_map.get(name)
+            if name not in industry_chg_map:
                 industry_chg_map[name] = chg_pct
                 supplemented += 1
-            elif name not in industry_chg_map:
+            elif (existing is None or existing == 0.0) and chg_pct is not None and chg_pct != 0.0:
                 industry_chg_map[name] = chg_pct
                 supplemented += 1
         logger.info(f"行业涨跌幅补充: {supplemented}项")

@@ -472,6 +472,81 @@ def fetch_broken_pool_fallback(today_str):
     return len(pool)
 
 
+def fetch_volume_concentration():
+    """获取全A股成交额，计算前5%个股的成交额集中度。
+
+    Returns:
+        dict with top5pct_ratio, total_amount, top5pct_count, total_count
+        or None on failure.
+    """
+    amounts = []
+
+    # 方法1: 东方财富 push2 API
+    try:
+        # f6=成交额, fs=沪深A股(主板+创业板+科创板)
+        url = ('https://push2.eastmoney.com/api/qt/clist/get'
+               '?pn=1&pz=6000&po=1&np=1&fltt=2&invt=2&fid=f6'
+               '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23'
+               '&fields=f12,f6')
+        r = session.get(url, timeout=TIMEOUT, headers=EM_HEADERS)
+        data = r.json().get('data') or {}
+        diff = data.get('diff') or []
+        if diff:
+            amounts = sorted(
+                [item['f6'] for item in diff
+                 if isinstance(item.get('f6'), (int, float)) and item['f6'] > 0],
+                reverse=True
+            )
+            logger.info(f"[EM] 成交额集中度: 使用东方财富数据 ({len(amounts)}只)")
+    except Exception as e:
+        logger.info(f"[EM] push2不可达, 尝试新浪备用: {e}")
+
+    # 方法2: 新浪 via easyquotation (备用)
+    if not amounts:
+        try:
+            import easyquotation
+            q = easyquotation.use('sina')
+            snapshot = q.market_snapshot(prefix=True)
+            # 只保留沪深A股个股，过滤指数/基金/北交所
+            for code, v in snapshot.items():
+                if not isinstance(v.get('volume'), (int, float)) or v['volume'] <= 0:
+                    continue
+                c = code[2:]  # 去掉 sh/sz 前缀
+                prefix = code[:2]
+                if prefix == 'bj':
+                    continue
+                # 沪市个股: 60xxxx, 68xxxx
+                if prefix == 'sh' and not (c.startswith('60') or c.startswith('68')):
+                    continue
+                # 深市个股: 00xxxx, 30xxxx
+                if prefix == 'sz' and not (c.startswith('00') or c.startswith('30')):
+                    continue
+                amounts.append(v['volume'])
+            amounts.sort(reverse=True)
+            logger.info(f"[SINA] 成交额集中度: 使用新浪数据 ({len(amounts)}只)")
+        except Exception as e2:
+            logger.warning(f"[SINA] 成交额集中度获取也失败: {e2}")
+            return None
+
+    if not amounts:
+        return None
+
+    total_count = len(amounts)
+    top5_count = max(1, int(total_count * 0.05))
+    total_amount = sum(amounts)
+    top5_amount = sum(amounts[:top5_count])
+    ratio = round(top5_amount / total_amount * 100, 2) if total_amount > 0 else 0
+
+    logger.info(f"成交额集中度: top5%({top5_count}只)占比{ratio}%, "
+                f"总成交额{total_amount/1e8:.0f}亿, 共{total_count}只")
+    return {
+        'top5pct_ratio': ratio,
+        'total_amount': round(total_amount / 1e8, 1),
+        'top5pct_count': top5_count,
+        'total_count': total_count,
+    }
+
+
 def fetch_sentiment_for_date(date_str):
     """获取指定历史日期的涨停/跌停/炸板数据 (EM源)。
 

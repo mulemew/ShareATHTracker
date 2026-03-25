@@ -160,6 +160,13 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 .pagination-bar button:hover:not(:disabled){border-color:var(--cyan);color:var(--cyan);box-shadow:var(--glow-cyan)}
 .pagination-bar button:disabled{opacity:.3;cursor:not-allowed}
 .pagination-bar button.active-page{background:rgba(0,255,242,.15);border-color:var(--cyan);color:var(--cyan)}
+/* 变盘信号水位卡片 */
+.water-card{position:relative;overflow:hidden}
+.water-card .water-fill{position:absolute;bottom:0;left:0;right:0;transition:height 1.2s cubic-bezier(.4,0,.2,1);pointer-events:none}
+.water-card .water-content{position:relative;z-index:2}
+.water-wave{position:absolute;left:-20%;width:140%;border-radius:40%}
+@keyframes waterWave1{0%,100%{transform:translateX(var(--wx,0)) rotate(var(--wr,0))}50%{transform:translateX(calc(-1*var(--wx,0))) rotate(calc(-1*var(--wr,0)))}}
+@keyframes waterWave2{0%,100%{transform:translateX(calc(-1*var(--wx,0))) rotate(calc(-1*var(--wr,0)))}50%{transform:translateX(var(--wx,0)) rotate(var(--wr,0))}}
 </style>
 <noscript><style>.section{opacity:1!important;transform:none!important}</style></noscript>
 </head>
@@ -210,7 +217,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
         </div>
       </div>
     </div>
-    <div class="flex-shrink-0 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2" id="secondaryStats"></div>
+    <div class="flex-shrink-0 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2" id="secondaryStats"></div>
     <div class="card p-3 flex-shrink-0" style="height:160px;margin-top:6px"><div id="sentimentLineChart" style="width:100%;height:100%"></div></div>
     <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-3 gap-3">
       <div class="card p-3 lg:col-span-2 flex"><div id="treemapChart" class="flex-1"></div></div>
@@ -381,6 +388,7 @@ function renderKPI(){
   const totalMcap=(DATA.reduce((a,d)=>a+d.market_cap,0)).toFixed(0);
 
   const sec=[
+    {label:'变盘信号',value:(function(){var vc=SENTIMENT.vol_concentration;if(!vc)return'-';return vc+'%'})(),color:(function(){var vc=SENTIMENT.vol_concentration;if(!vc)return'#888';if(vc>=48)return'#ff4444';return'#0096ff'})(),tip:'成交额集中度: 前5%个股('+(SENTIMENT.vol_top5_count||'?')+'只)成交额占全A股'+(SENTIMENT.vol_concentration||'?')+'%\n总成交额: '+(SENTIMENT.vol_total_amount||'?')+'亿 (共'+(SENTIMENT.vol_total_count||'?')+'只)\n≥48%: 极端集中,变盘信号强烈\n<48%: 结构相对正常'},
     {label:'最多连续新高',value:maxConsec+'天',color:C.cyan,tip:maxConsecStock?maxConsecStock.name+' ('+maxConsecStock.code+') '+(maxConsecStock.change_pct>=0?'+':'')+maxConsecStock.change_pct.toFixed(2)+'%':''},
     {label:'市场最强行业',value:SENTIMENT.market_hot_industry||'-',color:C.purple,tip:(function(){var s=SENTIMENT,p=[];if(s.market_hot_industry_chg!=null)p.push('板块涨跌: '+(s.market_hot_industry_chg>=0?'+':'')+s.market_hot_industry_chg+'%');if(s.market_hot_industry_net_inflow!=null)p.push('板块净流入: '+s.market_hot_industry_net_inflow+'亿');if(s.market_hot_industry_up_count!=null&&s.market_hot_industry_down_count!=null)p.push('涨'+s.market_hot_industry_up_count+'/跌'+s.market_hot_industry_down_count);if(s.market_hot_industry_lead_stock)p.push('领涨: '+s.market_hot_industry_lead_stock+(s.market_hot_industry_lead_code?' ('+s.market_hot_industry_lead_code+')':'')+(s.market_hot_industry_lead_chg!=null?' '+(s.market_hot_industry_lead_chg>=0?'+':'')+s.market_hot_industry_lead_chg+'%':''));return p.join(' · ')})()},
     {label:'新高最热行业',value:SENTIMENT.ath_hot_industry||'-',color:C.cyan,tip:SENTIMENT.ath_hot_industry_cnt?SENTIMENT.ath_hot_industry_cnt+'只新高股':''},
@@ -389,12 +397,40 @@ function renderKPI(){
     {label:'平均换手率',value:avgTurnover+'%',color:C.pink},
     {label:'总市值',value:totalMcap+'亿',color:C.gold},
   ];
-  document.getElementById('secondaryStats').innerHTML=sec.map(s=>`
-    <div class="card p-3 text-center"${s.tip?' title="'+s.tip+'"':''}>
-      <div class="text-lg font-bold mono" style="color:${s.color}">${s.value}</div>
-      <div class="text-xs text-gray-500 mt-1">${s.label}</div>
-    </div>
-  `).join('');
+  var _vcRaw=SENTIMENT.vol_concentration||0;
+  // 水位映射: 30%集中度→10%水位, 50%集中度→95%水位
+  var _waterPct=Math.min(95,Math.max(5,(_vcRaw-30)*4.25));
+  // ≥48红色, <48海洋蓝
+  var _isRed=_vcRaw>=48;
+  var _waterClr=_isRed?'rgba(255,40,40,.25)':'rgba(0,120,220,.18)';
+  var _waveClr=_isRed?'rgba(255,40,40,.4)':'rgba(0,150,255,.3)';
+  var _waveClr2=_isRed?'rgba(255,80,80,.3)':'rgba(0,130,240,.22)';
+  // 波动幅度随水位增大: 低水位平静, 高水位剧烈
+  var _intensity=Math.max(0.2,(_vcRaw-30)/20); // 0.2~1.0
+  var _wx=Math.round(3+_intensity*9)+'%';  // 3%~12%
+  var _wr=(0.5+_intensity*2.5).toFixed(1)+'deg'; // 0.5~3deg
+  var _spd1=(3.5-_intensity*1.5).toFixed(1); // 3.5s~2s
+  var _spd2=(2.8-_intensity*1.2).toFixed(1); // 2.8s~1.6s
+  var _wh1=Math.round(8+_intensity*8); // 8~16px
+  var _wh2=Math.round(6+_intensity*6); // 6~12px
+  var _cssVars='--wx:'+_wx+';--wr:'+_wr;
+  document.getElementById('secondaryStats').innerHTML=sec.map(function(s,i){
+    if(i===0){
+      return '<div class="card p-3 text-center water-card"'+(s.tip?' title="'+s.tip+'"':'')+'>'
+        +'<div class="water-fill" style="height:'+_waterPct+'%;background:'+_waterClr+';'+_cssVars+'">'
+        +'<div class="water-wave" style="top:-'+(_wh1/2)+'px;height:'+_wh1+'px;background:'+_waveClr+';animation:waterWave1 '+_spd1+'s ease-in-out infinite;'+_cssVars+'"></div>'
+        +'<div class="water-wave" style="top:-'+(_wh2/2)+'px;left:-10%;width:120%;height:'+_wh2+'px;background:'+_waveClr2+';opacity:.6;animation:waterWave2 '+_spd2+'s ease-in-out infinite;'+_cssVars+'"></div>'
+        +'</div>'
+        +'<div class="water-content">'
+        +'<div class="text-lg font-bold mono" style="color:'+s.color+'">'+s.value+'</div>'
+        +'<div class="text-xs text-gray-500 mt-1">'+s.label+'</div>'
+        +'</div></div>';
+    }
+    return '<div class="card p-3 text-center"'+(s.tip?' title="'+s.tip+'"':'')+'>'
+      +'<div class="text-lg font-bold mono" style="color:'+s.color+'">'+s.value+'</div>'
+      +'<div class="text-xs text-gray-500 mt-1">'+s.label+'</div>'
+      +'</div>';
+  }).join('');
 }
 
 // ===== ECHARTS THEME =====

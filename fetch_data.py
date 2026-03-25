@@ -786,10 +786,23 @@ def fetch_market_sentiment():
     sentiment['cycle_description'] = description
     sentiment['cycle_score'] = detect_market_cycle_score(sentiment)
 
+    # 成交额集中度 (变盘信号)
+    try:
+        from datasources import eastmoney
+        vc = eastmoney.fetch_volume_concentration()
+        if vc:
+            sentiment['vol_concentration'] = vc['top5pct_ratio']
+            sentiment['vol_total_amount'] = vc['total_amount']
+            sentiment['vol_top5_count'] = vc['top5pct_count']
+            sentiment['vol_total_count'] = vc['total_count']
+    except Exception as e:
+        logger.warning(f"成交额集中度获取失败: {e}")
+
     logger.info(f"Market sentiment: 涨停={sentiment['limit_up']}, 跌停={sentiment['limit_down']}, "
           f"炸板率={sentiment['broken_rate']}%, 连板={sentiment['consecutive_limit_up']}, "
           f"涨/跌={sentiment['advance']}/{sentiment['decline']}, "
-          f"周期={phase}")
+          f"周期={phase}"
+          f"{', 集中度='+str(sentiment.get('vol_concentration',''))+'%' if sentiment.get('vol_concentration') else ''}")
 
     return sentiment
 

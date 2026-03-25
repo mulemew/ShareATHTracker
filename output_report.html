@@ -448,40 +448,46 @@ function renderTreemap(){
       const children=info.stocks.map(s=>({
         name:s.name,value:Math.max(s.strength_score,5),
         score:s.strength_score,chg:s.change_pct,mcap:s.market_cap,code:s.code,
-        itemStyle:{color:chgColor(s.change_pct),borderColor:'transparent'},
-        emphasis:{itemStyle:{borderColor:'rgba(255,215,0,.7)'}}
+        itemStyle:{color:chgColor(s.change_pct),borderColor:'rgba(255,255,255,.06)',borderWidth:1}
       }));
       var headerText=tag;
       if(boardChg!=null)headerText+=(' '+(boardChg>=0?'+':'')+boardChg.toFixed(2)+'%');
       headerText+=(' 新高'+info.stocks.length+'只 平均强度'+avgScore);
       return {name:tag,value:children.reduce((a,c)=>a+c.value,0),avgScore,boardChg,
-        stockCount:info.stocks.length,children,
+        stockCount:info.stocks.length,children,_origULBg:boardChg!=null?chgColor(boardChg):'rgba(20,20,40,.95)',
         upperLabel:{show:true,formatter:function(){return headerText},color:'rgba(255,255,255,.8)',backgroundColor:boardChg!=null?chgColor(boardChg):'rgba(20,20,40,.95)'},
-        itemStyle:{borderColor:'transparent',color:boardChg!=null?chgColor(boardChg):'rgba(20,20,40,.95)'},
-        emphasis:{itemStyle:{borderColor:'rgba(255,215,0,.85)'},upperLabel:{color:'#111',backgroundColor:'rgba(255,215,0,.85)'}}}
+        itemStyle:{borderColor:'transparent',borderWidth:0,color:boardChg!=null?chgColor(boardChg):'rgba(20,20,40,.95)'}}
     });
-  c.setOption({...eTheme,title:{text:'新高股所属概念热力矩阵',subtext:'方块大小=强度 · 红涨绿跌 · 幅度越大越亮',left:'center',...eTheme.title,subtextStyle:{color:'#666'}},tooltip:{...eTheme.tooltip,formatter:p=>{const d=p.data;if(d.children){const chgStr=d.boardChg!=null?((d.boardChg>=0?'+':'')+d.boardChg.toFixed(2)+'%'):'--';const chgClr=d.boardChg>=0?'#ff4444':'#00cc66';return `<div style="font-weight:700">${p.name}</div><div>涨跌: <span style="color:${chgClr}">${chgStr}</span></div><div>新高${d.stockCount}只 平均强度${d.avgScore}</div>`}const parent=(p.treePathInfo&&p.treePathInfo.length>=2)?p.treePathInfo[1].name:'';return `<div style="font-size:11px;color:#ffd700;margin-bottom:2px">${parent}</div><div style="font-weight:700">${d.name} <span style="color:#888">${d.code}</span></div><div>强度: <span style="color:${C.cyan};font-weight:700">${d.score}</span></div><div>涨跌: <span style="color:${d.chg>=0?'#ff4444':'#00cc66'}">${d.chg>=0?'+':''}${d.chg.toFixed(2)}%</span></div><div>市值: ${d.mcap}亿</div>`}},series:[{type:'treemap',roam:false,nodeClick:false,left:'2%',right:'2%',top:Math.round(ch*0.06),bottom:4,breadcrumb:{show:false},data:treeData,levels:[
-    {itemStyle:{gapWidth:0,borderWidth:2,borderColor:'transparent'},
-     upperLabel:{show:true,height:barH,fontSize:barFS,fontWeight:200,color:'rgba(255,255,255,.8)',padding:[0,0,0,2],overflow:'truncate',ellipsis:'..'},
-     emphasis:{upperLabel:{color:'#111'}}},
-    {itemStyle:{gapWidth:0,borderWidth:2,borderColor:'transparent',borderRadius:0},
+  c.setOption({...eTheme,title:{text:'新高股所属概念热力矩阵',subtext:'方块大小=强度 · 红涨绿跌 · 幅度越大越亮',left:'center',...eTheme.title,subtextStyle:{color:'#666'}},tooltip:{...eTheme.tooltip,formatter:p=>{if(p.treePathInfo&&p.treePathInfo.length<=1)return '';const d=p.data;if(d.children){const chgStr=d.boardChg!=null?((d.boardChg>=0?'+':'')+d.boardChg.toFixed(2)+'%'):'--';const chgClr=d.boardChg>=0?'#ff4444':'#00cc66';return `<div style="font-weight:700">${p.name}</div><div>涨跌: <span style="color:${chgClr}">${chgStr}</span></div><div>新高${d.stockCount}只 平均强度${d.avgScore}</div>`}const parent=(p.treePathInfo&&p.treePathInfo.length>=2)?p.treePathInfo[1].name:'';return `<div style="font-size:11px;color:#ffd700;margin-bottom:2px">${parent}</div><div style="font-weight:700">${d.name} <span style="color:#888">${d.code}</span></div><div>强度: <span style="color:${C.cyan};font-weight:700">${d.score}</span></div><div>涨跌: <span style="color:${d.chg>=0?'#ff4444':'#00cc66'}">${d.chg>=0?'+':''}${d.chg.toFixed(2)}%</span></div><div>市值: ${d.mcap}亿</div>`}},series:[{type:'treemap',roam:false,nodeClick:false,emphasis:{disabled:true},upperLabel:{show:false},left:'2%',right:'2%',top:Math.round(ch*0.06),bottom:4,breadcrumb:{show:false},data:treeData,levels:[
+    {itemStyle:{gapWidth:4,borderWidth:0,borderColor:'transparent'},
+     upperLabel:{show:true,height:barH,fontSize:barFS,fontWeight:200,color:'rgba(255,255,255,.8)',padding:[0,0,0,0],overflow:'truncate',ellipsis:'..'}},
+    {itemStyle:{gapWidth:0,borderWidth:1,borderColor:'rgba(255,255,255,.06)',borderRadius:0},
      label:{show:true,formatter:p=>{const s=p.data.chg>=0?'+':'';return `${p.name}\n${s}${p.data.chg.toFixed(2)}%`},fontSize:10,color:'#fff',fontWeight:600,lineHeight:14}}
   ]}]});
-  // 纯ECharts事件：hover高亮整个分组
-  var _lastHLName='';
+  // 自定义hover：进入分组时，分组外框+背景+upperLabel 融为一体高亮
+  var _groupNames={};treeData.forEach(function(g){_groupNames[g.name]=true;g._origColor=g.itemStyle.color;});
+  var _lastGroupName='';
+  function _applyGroupHL(groupName){
+    if(groupName===_lastGroupName)return;
+    _lastGroupName=groupName;
+    treeData.forEach(function(g){
+      var active=(g.name===groupName);
+      var gold='rgba(255,215,0,.85)';
+      g.itemStyle.borderColor=active?gold:'transparent';
+      g.itemStyle.color=active?gold:g._origColor;
+      g.upperLabel.backgroundColor=active?gold:g._origULBg;
+      g.upperLabel.color=active?'#111':'rgba(255,255,255,.8)';
+    });
+    c.setOption({series:[{data:treeData}]});
+  }
   c.on('mouseover',function(p){
-    var cn='';
-    if(p.treePathInfo&&p.treePathInfo.length>=2)cn=p.treePathInfo[1].name;
-    else if(p.data&&p.data.children)cn=p.data.name||p.name;
-    if(cn===_lastHLName)return;
-    if(_lastHLName)c.dispatchAction({type:'downplay',seriesIndex:0,name:_lastHLName});
-    if(cn)c.dispatchAction({type:'highlight',seriesIndex:0,name:cn});
-    _lastHLName=cn;
+    var gn='';
+    if(p.treePathInfo&&p.treePathInfo.length>=2)gn=p.treePathInfo[1].name;
+    else if(p.data&&p.data.children)gn=p.data.name||p.name;
+    if(!gn||!_groupNames[gn]){_applyGroupHL('');return;}
+    _applyGroupHL(gn);
   });
-  c.on('mouseout',function(){
-    if(_lastHLName)c.dispatchAction({type:'downplay',seriesIndex:0,name:_lastHLName});
-    _lastHLName='';
-  });
+  c.on('mouseout',function(){_applyGroupHL('');});
   return c;
 }
 

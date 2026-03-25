@@ -180,6 +180,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overf
 <div class="fp-wrapper" id="fpWrapper"><div class="fp-track" id="fpTrack">
 <section class="fp-section hero-bg flex flex-col items-center justify-center relative px-4" id="hero" data-page="0">
   <div class="absolute inset-0 overflow-hidden pointer-events-none">
+    <canvas id="klineCanvas" class="absolute inset-0 w-full h-full" style="opacity:1"></canvas>
     <div class="absolute w-96 h-96 rounded-full bg-purple-600/5 blur-3xl top-10 -left-20 float-anim"></div>
     <div class="absolute w-80 h-80 rounded-full bg-cyan-400/5 blur-3xl bottom-20 right-10 float-anim" style="animation-delay:-3s"></div>
   </div>
@@ -1179,6 +1180,167 @@ document.addEventListener('DOMContentLoaded',()=>{
   });
   tip.addEventListener('mouseover',()=>clearTimeout(hideTimer));
   tip.addEventListener('mouseout',()=>scheduleHide());
+})();
+</script>
+<script>
+// K-line background animation for hero section
+(function(){
+  var cv=document.getElementById('klineCanvas');
+  if(!cv)return;
+  var ctx=cv.getContext('2d');
+  var W,H,bars=[],barW=8,gap=3,speed=0.4,totalW=barW+gap;
+  var cRed='rgba(255,68,68,',cGreen='rgba(0,204,102,';
+
+  function resize(){
+    W=cv.width=cv.offsetWidth;
+    H=cv.height=cv.offsetHeight;
+    if(!bars.length)initBars();
+  }
+
+  function rnd(a,b){return a+Math.random()*(b-a)}
+
+  function newBar(x){
+    var mid=H*0.5,range=H*0.3;
+    var o=rnd(mid-range,mid+range),c=o+rnd(-range*0.3,range*0.3);
+    var hi=Math.max(o,c)+rnd(0,range*0.15);
+    var lo=Math.min(o,c)-rnd(0,range*0.15);
+    return {x:x,o:o,c:c,h:hi,l:lo,up:c<o};
+  }
+
+  function initBars(){
+    bars=[];
+    var count=Math.ceil(W/totalW)+5;
+    for(var i=0;i<count;i++){
+      var b=newBar(i*totalW);
+      // Random walk from previous bar
+      if(i>0){
+        var prev=bars[i-1];
+        var drift=rnd(-8,8);
+        b.o=prev.c+drift;
+        b.c=b.o+rnd(-12,12);
+        b.h=Math.max(b.o,b.c)+rnd(0,6);
+        b.l=Math.min(b.o,b.c)-rnd(0,6);
+        b.up=b.c<b.o;
+      }
+      bars.push(b);
+    }
+  }
+
+  // === Stock name bubbles ===
+  var bubbles=[];
+  var stockNames=(typeof DATA!=='undefined'&&DATA.length)?DATA.map(function(d){
+    var clr=d.change_pct>=0?cRed:cGreen;
+    return {name:d.name,chg:d.change_pct,clr:clr};
+  }):[];
+  var bubbleInterval=1200; // ms between spawns
+  var lastBubble=0;
+  var maxBubbles=15;
+
+  function spawnBubble(now){
+    if(!stockNames.length)return;
+    if(now-lastBubble<bubbleInterval)return;
+    if(bubbles.length>=maxBubbles)return;
+    lastBubble=now;
+    var s=stockNames[Math.floor(Math.random()*stockNames.length)];
+    var chgStr=(s.chg>=0?'+':'')+s.chg.toFixed(2)+'%';
+    bubbles.push({
+      x:rnd(W*0.08,W*0.92),
+      y:H+10,
+      name:s.name,
+      chgStr:chgStr,
+      clr:s.clr,
+      speed:rnd(0.3,0.8),
+      wobbleAmp:rnd(10,30),
+      wobbleSpd:rnd(0.001,0.003),
+      phase:rnd(0,Math.PI*2),
+      life:1, // 1=full opacity, 0=gone
+      startY:H+10,
+      fontSize:rnd(11,15)
+    });
+  }
+
+  function drawBubbles(now){
+    for(var i=bubbles.length-1;i>=0;i--){
+      var b=bubbles[i];
+      b.y-=b.speed;
+      // Fade: full opacity in middle, fade at top
+      var travel=(b.startY-b.y)/b.startY;
+      if(travel<0.15) b.life=travel/0.15;
+      else if(travel>0.7) b.life=Math.max(0,(1-travel)/0.3);
+      else b.life=1;
+      if(b.y<-30||b.life<=0){bubbles.splice(i,1);continue;}
+      var wobbleX=Math.sin(now*b.wobbleSpd+b.phase)*b.wobbleAmp;
+      var alpha=(b.life*0.55).toFixed(2);
+      ctx.save();
+      ctx.globalAlpha=parseFloat(alpha);
+      ctx.font=Math.round(b.fontSize)+'px Inter,sans-serif';
+      ctx.textAlign='center';
+      // Name
+      ctx.fillStyle=b.clr+'0.9)';
+      ctx.fillText(b.name,b.x+wobbleX,b.y);
+      // Change pct
+      ctx.font=(Math.round(b.fontSize)-2)+'px JetBrains Mono,monospace';
+      ctx.fillStyle=b.clr+'0.7)';
+      ctx.fillText(b.chgStr,b.x+wobbleX,b.y+b.fontSize);
+      ctx.restore();
+    }
+  }
+
+  function draw(now){
+    ctx.clearRect(0,0,W,H);
+    // K-lines (low opacity)
+    ctx.save();
+    ctx.globalAlpha=0.12;
+    for(var i=0;i<bars.length;i++){
+      var b=bars[i];
+      var clr=b.up?cGreen:cRed;
+      ctx.beginPath();
+      ctx.strokeStyle=clr+'0.6)';
+      ctx.lineWidth=1;
+      ctx.moveTo(b.x+barW/2,b.h);
+      ctx.lineTo(b.x+barW/2,b.l);
+      ctx.stroke();
+      var top=Math.min(b.o,b.c),btm=Math.max(b.o,b.c);
+      var bodyH=Math.max(btm-top,1);
+      ctx.fillStyle=clr+'0.5)';
+      ctx.fillRect(b.x,top,barW,bodyH);
+    }
+    ctx.restore();
+    // Bubbles
+    spawnBubble(now);
+    drawBubbles(now);
+  }
+
+  function step(now){
+    for(var i=0;i<bars.length;i++){
+      bars[i].x-=speed;
+    }
+    // Remove bars that scrolled off left
+    while(bars.length&&bars[0].x+barW<-totalW){
+      bars.shift();
+    }
+    // Add new bars on right
+    while(bars.length===0||bars[bars.length-1].x<W+totalW){
+      var lastX=bars.length?bars[bars.length-1].x+totalW:0;
+      var prev=bars.length?bars[bars.length-1]:null;
+      var b=newBar(lastX);
+      if(prev){
+        var drift=rnd(-6,6);
+        b.o=prev.c+drift;
+        b.c=b.o+rnd(-10,10);
+        b.h=Math.max(b.o,b.c)+rnd(0,5);
+        b.l=Math.min(b.o,b.c)-rnd(0,5);
+        b.up=b.c<b.o;
+      }
+      bars.push(b);
+    }
+    draw(now);
+    requestAnimationFrame(step);
+  }
+
+  window.addEventListener('resize',resize);
+  resize();
+  requestAnimationFrame(step);
 })();
 </script>
 </body>

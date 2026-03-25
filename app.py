@@ -26,11 +26,11 @@ from apscheduler.schedulers.background import BackgroundScheduler
 # ---------------------------------------------------------------------------
 CST = timezone(timedelta(hours=8))
 SCAN_INTERVAL_SECONDS = 60
-# Cloudflare R2 deployment config
-R2_ENDPOINT = "https://REDACTED.r2.cloudflarestorage.com"
-R2_BUCKET = "ashare-ath-tracker"
-R2_ACCESS_KEY = "REDACTED"
-R2_SECRET_KEY = "REDACTED"
+# Cloudflare R2 deployment config (via HF Spaces Secrets)
+R2_ENDPOINT = os.environ.get("R2_ENDPOINT", "")
+R2_BUCKET = os.environ.get("R2_BUCKET", "")
+R2_ACCESS_KEY = os.environ.get("R2_ACCESS_KEY", "")
+R2_SECRET_KEY = os.environ.get("R2_SECRET_KEY", "")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
@@ -195,6 +195,9 @@ def _sign_s3v4(method, url, headers, payload_hash, access_key, secret_key,
 def deploy_to_r2():
     """Upload index.html to Cloudflare R2 bucket.
     Non-blocking — errors are logged but do not affect the scan pipeline."""
+    if not R2_ENDPOINT or not R2_ACCESS_KEY or not R2_SECRET_KEY:
+        log.info("R2 deploy skipped: credentials not configured")
+        return
     if not os.path.exists(INDEX_FILE):
         log.warning("R2 deploy skipped: index.html not found")
         return

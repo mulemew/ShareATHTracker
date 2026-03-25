@@ -1200,10 +1200,10 @@ document.addEventListener('DOMContentLoaded',()=>{
   function rnd(a,b){return a+Math.random()*(b-a)}
 
   function newBar(x){
-    var mid=H*0.5,range=H*0.3;
+    var mid=H*0.78,range=H*0.18;
     var o=rnd(mid-range,mid+range),c=o+rnd(-range*0.3,range*0.3);
-    var hi=Math.max(o,c)+rnd(0,range*0.15);
-    var lo=Math.min(o,c)-rnd(0,range*0.15);
+    var hi=Math.max(o,c)+rnd(0,range*0.12);
+    var lo=Math.min(o,c)-rnd(0,range*0.12);
     return {x:x,o:o,c:c,h:hi,l:lo,up:c<o};
   }
 
@@ -1226,15 +1226,28 @@ document.addEventListener('DOMContentLoaded',()=>{
     }
   }
 
-  // === Stock name bubbles ===
+  // === Stock name bubbles (scale up + explode) ===
   var bubbles=[];
-  var stockNames=(typeof DATA!=='undefined'&&DATA.length)?DATA.map(function(d){
-    var clr=d.change_pct>=0?cRed:cGreen;
-    return {name:d.name,chg:d.change_pct,clr:clr};
-  }):[];
-  var bubbleInterval=1200; // ms between spawns
+  var _fallbackNames=[
+    {name:'贵州茅台',chg:2.35},{name:'宁德时代',chg:1.88},{name:'比亚迪',chg:3.12},
+    {name:'中际旭创',chg:5.67},{name:'寒武纪',chg:-1.25},{name:'紫金矿业',chg:1.05},
+    {name:'招商银行',chg:0.78},{name:'中芯国际',chg:-2.10},{name:'隆基绿能',chg:4.32},
+    {name:'药明康德',chg:-0.56},{name:'三花智控',chg:6.88},{name:'海光信息',chg:3.45}
+  ];
+  var _src=(typeof DATA!=='undefined'&&DATA.length)?DATA.map(function(d){
+    return {name:d.name,chg:d.change_pct};
+  }):_fallbackNames;
+  var stockNames=_src.map(function(d){
+    var clr=d.chg>=0?cRed:cGreen;
+    return {name:d.name,chg:d.chg,clr:clr};
+  });
+  var bubbleInterval=900;
   var lastBubble=0;
-  var maxBubbles=15;
+  var maxBubbles=12;
+  var bubbleDuration=2800; // total life in ms
+  var growPhase=0.55; // 0~55% of duration: scale up
+  var holdPhase=0.70; // 55~70%: hold at full size
+  // 70~100%: explode & fade out
 
   function spawnBubble(now){
     if(!stockNames.length)return;
@@ -1244,44 +1257,84 @@ document.addEventListener('DOMContentLoaded',()=>{
     var s=stockNames[Math.floor(Math.random()*stockNames.length)];
     var chgStr=(s.chg>=0?'+':'')+s.chg.toFixed(2)+'%';
     bubbles.push({
-      x:rnd(W*0.08,W*0.92),
-      y:H+10,
+      x:rnd(W*0.1,W*0.9),
+      y:rnd(H*0.15,H*0.85),
       name:s.name,
       chgStr:chgStr,
       clr:s.clr,
-      speed:rnd(0.3,0.8),
-      wobbleAmp:rnd(10,30),
-      wobbleSpd:rnd(0.001,0.003),
-      phase:rnd(0,Math.PI*2),
-      life:1, // 1=full opacity, 0=gone
-      startY:H+10,
-      fontSize:rnd(11,15)
+      born:now,
+      fontSize:rnd(12,16),
+      particles:null // generated on explode
     });
   }
 
   function drawBubbles(now){
     for(var i=bubbles.length-1;i>=0;i--){
       var b=bubbles[i];
-      b.y-=b.speed;
-      // Fade: full opacity in middle, fade at top
-      var travel=(b.startY-b.y)/b.startY;
-      if(travel<0.15) b.life=travel/0.15;
-      else if(travel>0.7) b.life=Math.max(0,(1-travel)/0.3);
-      else b.life=1;
-      if(b.y<-30||b.life<=0){bubbles.splice(i,1);continue;}
-      var wobbleX=Math.sin(now*b.wobbleSpd+b.phase)*b.wobbleAmp;
-      var alpha=(b.life*0.55).toFixed(2);
+      var elapsed=now-b.born;
+      var t=elapsed/bubbleDuration; // 0~1
+      if(t>=1){bubbles.splice(i,1);continue;}
+
       ctx.save();
-      ctx.globalAlpha=parseFloat(alpha);
-      ctx.font=Math.round(b.fontSize)+'px Inter,sans-serif';
       ctx.textAlign='center';
-      // Name
-      ctx.fillStyle=b.clr+'0.9)';
-      ctx.fillText(b.name,b.x+wobbleX,b.y);
-      // Change pct
-      ctx.font=(Math.round(b.fontSize)-2)+'px JetBrains Mono,monospace';
-      ctx.fillStyle=b.clr+'0.7)';
-      ctx.fillText(b.chgStr,b.x+wobbleX,b.y+b.fontSize);
+
+      if(t<holdPhase){
+        // Growing + holding phase
+        var scale=t<growPhase?t/growPhase:1;
+        // Ease out cubic for smooth growth
+        var eased=1-Math.pow(1-scale,3);
+        var fs=Math.round(b.fontSize*eased);
+        if(fs<2){ctx.restore();continue;}
+        // Opacity: fade in quickly then stay
+        var alpha=Math.min(1,eased*1.2)*0.5;
+        ctx.globalAlpha=alpha;
+        ctx.font='bold '+fs+'px Inter,sans-serif';
+        ctx.fillStyle=b.clr+'0.9)';
+        ctx.fillText(b.name,b.x,b.y);
+        ctx.font=(fs-2)+'px JetBrains Mono,monospace';
+        ctx.fillStyle=b.clr+'0.7)';
+        ctx.fillText(b.chgStr,b.x,b.y+fs+2);
+      } else {
+        // Explode phase: particles scatter outward
+        if(!b.particles){
+          // Generate particles from the text
+          var chars=(b.name+' '+b.chgStr).split('');
+          b.particles=[];
+          var totalW=chars.length*b.fontSize*0.6;
+          var startX=b.x-totalW/2;
+          for(var j=0;j<chars.length;j++){
+            var angle=rnd(0,Math.PI*2);
+            var spd=rnd(1.5,4.5);
+            b.particles.push({
+              ch:chars[j],
+              ox:startX+j*b.fontSize*0.6,
+              oy:b.y+(j>=b.name.length?b.fontSize+2:0),
+              vx:Math.cos(angle)*spd,
+              vy:Math.sin(angle)*spd,
+              rot:rnd(-0.15,0.15),
+              curRot:0
+            });
+          }
+        }
+        var explodeT=(t-holdPhase)/(1-holdPhase); // 0~1 within explode
+        var alpha=Math.max(0,(1-explodeT)*0.5);
+        ctx.globalAlpha=alpha;
+        var scatter=explodeT*80; // pixels of scatter
+        for(var j=0;j<b.particles.length;j++){
+          var p=b.particles[j];
+          var px=p.ox+p.vx*scatter;
+          var py=p.oy+p.vy*scatter;
+          p.curRot+=p.rot;
+          ctx.save();
+          ctx.translate(px,py);
+          ctx.rotate(p.curRot*explodeT);
+          var fs=Math.round(b.fontSize*(1-explodeT*0.3));
+          ctx.font=fs+'px Inter,sans-serif';
+          ctx.fillStyle=b.clr+'0.9)';
+          ctx.fillText(p.ch,0,0);
+          ctx.restore();
+        }
+      }
       ctx.restore();
     }
   }

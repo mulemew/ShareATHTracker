@@ -795,12 +795,12 @@ def fetch_market_sentiment():
 
 def detect_market_cycle_score(sentiment):
     """Calculate raw numeric cycle score from sentiment indicators.
-    Score range: approx -12 to +14.
+    Score range: -12 to +12.
     Factors: 涨停数, 涨跌比, 炸板率, 连板数, 跌停数.
     """
     score = 0
 
-    # 涨停数量 (max +4, min -3)
+    # 涨停数量 (-3 ~ +4)
     lu = sentiment.get('limit_up', 0)
     if lu < 20: score -= 3
     elif lu < 40: score -= 1
@@ -808,7 +808,7 @@ def detect_market_cycle_score(sentiment):
     elif lu < 120: score += 3
     else: score += 4
 
-    # 涨跌比 (max +3, min -3)
+    # 涨跌比 (-3 ~ +3)
     adr = sentiment.get('advance_decline_ratio', 1.0)
     if adr < 0.4: score -= 3
     elif adr < 0.7: score -= 1
@@ -816,24 +816,26 @@ def detect_market_cycle_score(sentiment):
     elif adr < 2.5: score += 2
     else: score += 3
 
-    # 炸板率 (max +1, min -2)
+    # 炸板率 (-3 ~ 0)
     br = sentiment.get('broken_rate', 0)
-    if br > 50: score -= 2
-    elif br > 35: score -= 1
-    elif br < 20: score += 1
+    if br > 50: score -= 3
+    elif br > 35: score -= 2
+    elif br >= 20: score -= 1
+    else: score += 0
 
-    # 连板数 (max +3, min -2)
+    # 连板数 (-2 ~ +3)
     clu = sentiment.get('consecutive_limit_up', 0)
     if clu == 0: score -= 2
     elif clu <= 3: score += 0
     elif clu <= 8: score += 2
     else: score += 3
 
-    # 跌停数量 (max +1, min -2)
+    # 跌停数量 (-3 ~ 0)
     ld = sentiment.get('limit_down', 0)
-    if ld > 30: score -= 2
-    elif ld > 15: score -= 1
-    elif ld < 5: score += 1
+    if ld > 30: score -= 3
+    elif ld > 15: score -= 2
+    elif ld >= 5: score -= 1
+    else: score += 0
 
     return score
 
@@ -844,7 +846,7 @@ def detect_market_cycle(sentiment):
     """
     score = detect_market_cycle_score(sentiment)
 
-    if score >= 7:
+    if score >= 9:
         phase = '高潮'
         desc = '市场情绪亢奋，涨停数量多，赚钱效应强，注意追高风险'
     elif score >= 2:
@@ -913,8 +915,8 @@ def ensure_sentiment_history():
             if is_trading_day:
                 rec = next((e for e in history if e['date'] == d_iso), None)
                 needs_backfill = d_iso not in existing_dates or (rec and 'cycle_score' not in rec)
-                # 也重新回填缺少涨跌比的旧记录 (历史遗留: 早期回填未获取涨跌家数)
-                if not needs_backfill and rec and not rec.get('advance_decline_ratio'):
+                # 也重新回填缺少涨跌比或连板数的旧记录
+                if not needs_backfill and rec and (not rec.get('advance_decline_ratio') or not rec.get('consecutive_limit_up')):
                     needs_backfill = True
                 needs_hot_boards = rec and 'hot_boards' not in rec and not needs_backfill
                 if needs_backfill:
@@ -968,10 +970,27 @@ def ensure_sentiment_history():
         if backfill_count:
             history.sort(key=lambda x: x['date'])
             history = history[-60:]
+
+        # 统一用当前打分函数重算所有历史记录的 cycle_score 和 cycle_phase
+        recalc_count = 0
+        for entry in history:
+            s = {k: entry.get(k, 0) for k in ['limit_up', 'limit_down', 'broken_rate',
+                                                'consecutive_limit_up', 'advance_decline_ratio']}
+            new_score = detect_market_cycle_score(s)
+            new_phase, _ = detect_market_cycle(s)
+            if entry.get('cycle_score') != new_score or entry.get('cycle_phase') != new_phase:
+                entry['cycle_score'] = new_score
+                entry['cycle_phase'] = new_phase
+                recalc_count += 1
+        if recalc_count:
+            logger.info(f"Recalculated cycle_score/phase for {recalc_count} historical records")
+
+        if backfill_count or recalc_count:
             with open(SENTIMENT_HISTORY_FILE, 'w') as f:
                 json.dump(history, f, ensure_ascii=False, indent=2)
-            logger.info(f"Backfilled {backfill_count} historical sentiment records"
-                  f"{f' ({backfill_errors} errors)' if backfill_errors else ''}")
+            if backfill_count:
+                logger.info(f"Backfilled {backfill_count} historical sentiment records"
+                      f"{f' ({backfill_errors} errors)' if backfill_errors else ''}")
 
         # 仅在回补无大面积失败时标记完成，否则下次启动仍会重试
         if backfill_errors <= 3:

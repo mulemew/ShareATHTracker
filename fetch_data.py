@@ -250,21 +250,34 @@ def calculate_metrics(new_highs, daily_klines_cache=None):
         current_close = closes[-1]
         today_high = stock['today_high']
 
-        # 1. Pullback from high
-        pullback_pct = round((today_high - current_close) / today_high * 100, 2)
+        # 1. Pullback from high (使用实时价格，K线收盘价盘中可能滞后)
+        now_price = stock.get('now_price', 0) or current_close
+        pullback_pct = round((today_high - now_price) / today_high * 100, 2)
         stock['pullback_pct'] = pullback_pct
 
         # 2. Consecutive new high days
+        #    确保最后一根K线使用实时最高价（盘中K线可能滞后）
+        #    注意：如果K线不含当天（如THS盘后），需要追加而非覆盖
+        from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+        _today_str = _dt.now(_tz(_td(hours=8))).strftime('%Y-%m-%d')
+        if dates[-1] == _today_str:
+            # 当天K线已存在，用实时最高价更新
+            if today_high > highs[-1]:
+                highs[-1] = today_high
+        else:
+            # 当天K线缺失（盘后THS等源不含当天），追加当天数据
+            dates.append(_today_str)
+            closes.append(now_price)
+            highs.append(today_high)
+            volumes.append(0)
+        # 每天高点比前一天高即算"新高日"，从末尾往前数连续新高日天数
         n_h = len(highs)
-        consecutive_days = 1
+        consecutive_days = 0
         i = n_h - 1
         while i > 0:
             if highs[i] > highs[i - 1]:
-                if i - 1 == 0 or highs[i - 1] > highs[i - 2]:
-                    consecutive_days += 1
-                    i -= 1
-                else:
-                    break
+                consecutive_days += 1
+                i -= 1
             else:
                 break
         stock['consecutive_new_high_days'] = consecutive_days
@@ -389,6 +402,21 @@ def add_extra_metrics(new_highs, daily_klines_cache=None):
             continue
 
         prev_ath_from_monthly = stock.get('_monthly_ath_excl', 0)
+
+        # 确保最后一根K线使用实时最高价（盘中K线可能滞后于实时行情）
+        # 注意：如果K线不含当天（如THS盘后），需要追加而非覆盖
+        today_high = stock.get('today_high', 0)
+        from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+        _today_str = _dt.now(_tz(_td(hours=8))).strftime('%Y-%m-%d')
+        if today_high > 0:
+            if dates[-1] == _today_str:
+                if today_high > highs[-1]:
+                    highs[-1] = today_high
+            else:
+                dates.append(_today_str)
+                closes.append(stock.get('now_price', 0) or closes[-1])
+                highs.append(today_high)
+        n = len(highs)
 
         # --- A. True consecutive ATH days ---
         running_max = prev_ath_from_monthly if prev_ath_from_monthly > 0 else 0

@@ -3,7 +3,20 @@
 """
 数据源: easyquotation (腾讯行情后端)
 提供: 全部A股代码、实时行情
+
+⚠ easyquotation 库内部所有 HTTP 请求都不传 timeout:
+    helpers.update_stock_codes()  -> requests.get(...)          无超时
+    basequotation.get_stocks_by_range() -> self._session.get(...) 无超时
+无超时的 requests 会永久阻塞 (TCP 静默丢包时可挂数小时)，一旦发生，
+整轮扫描永不返回，APScheduler 的 max_instances=1 会把之后每次触发都跳过，
+报告再也不更新。本模块负责把超时强制注入这两条路径。
 """
+
+import json
+import os
+import tempfile
+import threading
+from datetime import date
 
 from requests.adapters import HTTPAdapter
 from easyquotation import helpers
@@ -11,25 +24,100 @@ from easyquotation import helpers
 import logging
 _logger = logging.getLogger('datasources.easyquotation')
 
-from datasources import POOL_SIZE
+from datasources import POOL_SIZE, TIMEOUT, TIMEOUT_LONG, session, classify_error
 
 # Module-level cache for stock code updates
 _last_code_update_date = None
+_codes_lock = threading.Lock()
+
+# easyquotation 官方代码表地址 (与 helpers.update_stock_codes 一致)
+_STOCK_CODES_URL = "https://shidenggui.com/easy/stock_codes.json"
+
+
+def _force_session_timeout(sess, timeout):
+    """给 requests.Session 注入默认超时。
+
+    easyquotation 内部调用 self._session.get(url, headers=...) 从不传 timeout。
+    Session.get/post 最终都走 Session.request，包一层即可覆盖所有调用点。
+    幂等 — 重复调用不会叠加多层包装。
+    """
+    if getattr(sess, '_timeout_forced', False):
+        return sess
+    original_request = sess.request
+
+    def request_with_timeout(method, url, **kwargs):
+        kwargs.setdefault('timeout', timeout)
+        return original_request(method, url, **kwargs)
+
+    sess.request = request_with_timeout
+    sess._timeout_forced = True
+    return sess
+
+
+def _update_stock_codes_safe():
+    """带超时地刷新本地股票代码表，失败不抛异常。
+
+    替代 helpers.update_stock_codes() — 后者用无超时的 requests.get，
+    是整条流水线唯一能永久挂死的调用点 (换宿主机/出口IP后尤其容易触发)。
+
+    Returns:
+        True 表示成功写入新代码表，False 表示沿用磁盘上已有的表。
+    """
+    try:
+        r = session.get(_STOCK_CODES_URL,
+                        headers={'Accept-Encoding': 'gzip'},
+                        timeout=TIMEOUT_LONG)
+        if r.status_code != 200:
+            _logger.warning(f"股票代码表刷新失败: HTTP {r.status_code}, 沿用本地缓存")
+            return False
+        payload = r.json()
+        if not payload.get('stock'):
+            _logger.warning("股票代码表刷新失败: 响应中无 stock 字段, 沿用本地缓存")
+            return False
+
+        # 原子写 — 避免写到一半被中断留下损坏的 conf 文件
+        target = helpers.STOCK_CODE_PATH
+        fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(target), suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(payload, f)
+            os.replace(tmp_path, target)
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
+
+        _logger.info(f"股票代码表已刷新: {len(payload['stock'])} 只")
+        return True
+    except Exception as e:
+        _logger.warning(f"股票代码表刷新失败 ({classify_error(e)}), 沿用本地缓存")
+        return False
 
 
 def get_all_codes():
     """Get all A-share codes, categorized by board.
     Uses broad prefix matching to be future-proof for new code ranges.
+
+    代码表刷新失败时回退到磁盘上已有的表 (easyquotation 自带一份)。
+    代码表略微陈旧无害: 新上市股票月K不足6条，本来就会被 ATH 筛选跳过。
     """
     global _last_code_update_date
-    from datetime import date
     today = date.today()
-    if _last_code_update_date != today:
-        helpers.update_stock_codes()
-        _last_code_update_date = today
-    else:
-        _logger.debug("股票代码今日已更新, 跳过")
-    codes = helpers.get_stock_codes()
+
+    with _codes_lock:
+        if _last_code_update_date != today:
+            # 无论刷新成功与否都记为"今日已尝试"，避免失败时每轮重试拖慢扫描
+            _update_stock_codes_safe()
+            _last_code_update_date = today
+        else:
+            _logger.debug("股票代码今日已更新, 跳过")
+
+    try:
+        codes = helpers.get_stock_codes()
+    except Exception as e:
+        _logger.error(f"读取股票代码表失败: {classify_error(e)}")
+        return []
+
     result = []
     for c in codes:
         if not c.isdigit() or len(c) != 6:
@@ -60,6 +148,9 @@ def get_realtime_data(stock_list):
     _eq_adapter = HTTPAdapter(pool_connections=POOL_SIZE, pool_maxsize=POOL_SIZE)
     q._session.mount("https://", _eq_adapter)
     q._session.mount("http://", _eq_adapter)
+    # q.real() 内部用 ThreadPool.map 阻塞等待所有分片，任一分片无超时挂起
+    # 就会拖死整轮扫描 — 强制注入超时
+    _force_session_timeout(q._session, TIMEOUT)
 
     codes = [c for _, c, _ in stock_list]
     _logger.info(f"获取实时行情: {len(codes)}只")

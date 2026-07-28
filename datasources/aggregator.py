@@ -10,6 +10,7 @@ fetch_data.py 只通过此模块访问数据，不直接调用任何具体数据
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
+from contextlib import contextmanager
 from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from datasources import (
@@ -17,6 +18,26 @@ from datasources import (
     set_source_health, get_source_health, BATCH_TIMEOUT, classify_error,
 )
 from datasources import tencent, ths, eastmoney, easyquotation_ds, xueqiu, legu
+
+
+@contextmanager
+def bounded_pool(max_workers):
+    """线程池，但退出时不等待卡住的 worker。
+
+    默认的 `with ThreadPoolExecutor(...)` 退出时会 shutdown(wait=True)，
+    一直等到所有 worker 结束 —— 这让 as_completed(timeout=...) 形同虚设:
+    超时后 f.cancel() 只能取消还没开始的任务，已经在跑的取消不掉，
+    于是一个挂死的请求就能把整条流水线拖住 (进而拖住整个调度器)。
+
+    改成不等待 + 取消排队任务后，BATCH_TIMEOUT 才真正是上限。
+    代价是可能泄漏几个卡住的线程 —— 扫描跑在一次性子进程里 (scan_once.py)，
+    进程退出时会连同它们一起回收。
+    """
+    executor = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        yield executor
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 # =====================================================================
@@ -323,7 +344,7 @@ def fetch_monthly_klines_batch(to_fetch):
     results = {}
     total = len(to_fetch)
     done = 0
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+    with bounded_pool(MAX_WORKERS) as executor:
         futures = {}
         for prefix, code, board in to_fetch:
             f = executor.submit(_fetch_monthly_kline, prefix, code)
@@ -364,7 +385,7 @@ def prefetch_daily_klines(stocks, days=250):
     """
     logger.info(f"日K预取: {len(stocks)}只, {days}天")
     cache = {}
-    with ThreadPoolExecutor(max_workers=20) as executor:
+    with bounded_pool(20) as executor:
         futures = {
             executor.submit(_fetch_daily_kline, s['prefix'], s['code'], days): s['code']
             for s in stocks
@@ -434,7 +455,7 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False, daily_kl
         return code, rt, hist, fresh, daily_ath, daily_ath_date, daily_klines
 
     results = {}
-    with ThreadPoolExecutor(max_workers=20) as executor:
+    with bounded_pool(20) as executor:
         futures = [executor.submit(_verify_one, c) for c in candidates]
         try:
             for f in as_completed(futures, timeout=BATCH_TIMEOUT['medium']):
@@ -461,7 +482,7 @@ def fetch_all_concepts_batch(stocks):
     """批量获取 THS 行业 & 概念标签。"""
     logger.info(f"获取行业/概念标签: {len(stocks)}只")
     results = {}
-    with ThreadPoolExecutor(max_workers=10) as executor:
+    with bounded_pool(10) as executor:
         futures = {
             executor.submit(ths.fetch_stock_concepts, s['code']): s['code']
             for s in stocks
@@ -679,7 +700,7 @@ def fetch_free_float_turnover_batch(stocks):
     """批量获取实际换手率（自由流通股本口径）。"""
     logger.info(f"获取实际换手率: {len(stocks)}只")
     results = {}
-    with ThreadPoolExecutor(max_workers=10) as executor:
+    with bounded_pool(10) as executor:
         futures = [executor.submit(eastmoney.fetch_free_float_turnover_for_stock, s) for s in stocks]
         try:
             for f in as_completed(futures, timeout=BATCH_TIMEOUT['medium']):
@@ -718,7 +739,7 @@ def fetch_announcements_batch(stocks, days=14):
 
     logger.info(f"获取公告+新闻({start_date}~{today}): {len(to_fetch)}只 ({len(stocks)-len(to_fetch)}只已缓存)")
 
-    with ThreadPoolExecutor(max_workers=10) as executor:
+    with bounded_pool(10) as executor:
         futures = [
             executor.submit(eastmoney.fetch_announcements_for_stock, s, start_date, today)
             for s in to_fetch
@@ -755,7 +776,7 @@ def fetch_announcements_batch(stocks, days=14):
 def fetch_enrichment_parallel(stocks, ann_days=14):
     """并行获取概念、换手率、公告三类数据。"""
     logger.info("并行获取: 概念标签 + 换手率 + 公告新闻")
-    with ThreadPoolExecutor(max_workers=3) as executor:
+    with bounded_pool(3) as executor:
         f_concepts = executor.submit(fetch_all_concepts_batch, stocks)
         f_turnover = executor.submit(fetch_free_float_turnover_batch, stocks)
         f_ann = executor.submit(fetch_announcements_batch, stocks, ann_days)
@@ -789,14 +810,14 @@ def fetch_popularity_batch(stocks):
     codes = [s['code'] for s in stocks]
     stock_pairs = [(s['prefix'], s['code']) for s in stocks]
 
-    with ThreadPoolExecutor(max_workers=3) as executor:
+    with bounded_pool(3) as executor:
         f_ths = executor.submit(
             ths.fetch_popularity_for_stocks, codes, tencent.fetch_daily_kline,
         )
 
         def _fetch_all_em():
             result = {}
-            with ThreadPoolExecutor(max_workers=10) as inner:
+            with bounded_pool(10) as inner:
                 futures = {
                     inner.submit(eastmoney.fetch_stock_rank, p, c): c
                     for p, c in stock_pairs

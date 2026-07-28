@@ -1,0 +1,17 @@
+.git
+.gitignore
+__pycache__/
+*.pyc
+*.tmp
+
+# 运行时生成的缓存/数据 — 必须由容器自己重建，不能从构建机带进镜像
+historical_highs.json
+new_high_stocks.json
+market_sentiment.json
+board_ranks.json
+sentiment_history.json
+industry_chg.json
+index.html
+.xq_rank_cache.json
+baseline_backup/
+mock_data.py

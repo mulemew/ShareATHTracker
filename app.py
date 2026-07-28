@@ -2,22 +2,30 @@
 # -*- coding: utf-8 -*-
 """
 A股历史新高雷达 - Hugging Face Spaces (FastAPI) 入口
-自动定时扫描A股全市场，找出创历史新高的股票并生成可视化报告。
+
+本进程只做三件事: 提供 Web 服务、按计划触发扫描、把报告推到 R2。
+扫描本身跑在独立子进程 (scan_once.py) 里并带硬超时 —— Python 无法中断
+卡在阻塞系统调用里的线程，同进程扫描一旦挂起就再也回不来，
+APScheduler 的 max_instances=1 会把之后每次触发都跳过，报告永久停更。
+子进程可以直接 kill，Web 服务和磁盘缓存都不受影响。
 """
 
 import os
 import sys
 import hashlib
 import hmac
+import subprocess
 
 import threading
 import traceback
 import logging
 import requests as req_lib
-from datetime import datetime, timezone, timedelta
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone, timedelta, time as dt_time
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -26,6 +34,12 @@ from apscheduler.schedulers.background import BackgroundScheduler
 # ---------------------------------------------------------------------------
 CST = timezone(timedelta(hours=8))
 SCAN_INTERVAL_SECONDS = 60
+
+# 子进程硬超时。冷启动要把全市场 ~5000 只的月K缓存建起来 (BATCH_TIMEOUT['large']=300s)，
+# 所以首轮给足；缓存建好后正常一轮只要几十秒，超时收紧到能卡住一轮但不卡住一天。
+SCAN_TIMEOUT_WARM = 420
+SCAN_TIMEOUT_COLD = 1500
+
 # Cloudflare R2 deployment config (via HF Spaces Secrets)
 R2_ENDPOINT = os.environ.get("R2_ENDPOINT", "")
 R2_BUCKET = os.environ.get("R2_BUCKET", "")
@@ -34,8 +48,13 @@ R2_SECRET_KEY = os.environ.get("R2_SECRET_KEY", "")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
-CACHE_FILE = os.path.join(BASE_DIR, "historical_highs.json")
-RESULT_FILE = os.path.join(BASE_DIR, "new_high_stocks.json")
+CACHE_FILE = os.path.join(BASE_DIR, "historical_highs.json")  # 存在与否 = 是否冷启动
+SCAN_SCRIPT = os.path.join(BASE_DIR, "scan_once.py")
+
+# scan_once.py 的退出码
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_SKIPPED = 2
 
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
@@ -57,8 +76,12 @@ _lock = threading.Lock()
 _state = {
     "last_update": "尚未更新",
     "is_running": False,
+    "running_since": None,     # monotonic 时间戳，用于算已运行时长
     "last_error": "",
+    "last_duration": 0.0,
     "initial_scan_done": False,
+    "consecutive_failures": 0,
+    "timeouts": 0,
 }
 
 
@@ -66,21 +89,28 @@ def _now_cst() -> datetime:
     return datetime.now(CST)
 
 
-_trading_day_cache = {"date": "", "is_trading": False}
+# 交易日判断缓存。"是交易日"缓存整天；"非交易日"只缓存 10 分钟 ——
+# 开盘前接口尚未翻页时会误判 False，短缓存保证当天还会重新确认。
+_trading_day_cache = {"date": "", "is_trading": False, "checked_at": 0.0}
+_NEGATIVE_TTL = 600.0
 
 
 def _is_trading_day() -> bool:
-    """Check if today is an A-share trading day using Eastmoney/Tencent index data.
-    Result is cached per calendar day to avoid repeated API calls."""
+    """Check if today is an A-share trading day using Eastmoney/Tencent index data."""
+    import time as _time
     today_str = _now_cst().strftime("%Y-%m-%d")
-    if _trading_day_cache["date"] == today_str and _trading_day_cache["is_trading"]:
-        # 只缓存"是交易日"的结果；"非交易日"不缓存，下次重新判断
-        # 避免开盘前误判False后整天不再检查
-        return True
+    now_mono = _time.monotonic()
+
+    if _trading_day_cache["date"] == today_str:
+        if _trading_day_cache["is_trading"]:
+            return True
+        if now_mono - _trading_day_cache["checked_at"] < _NEGATIVE_TTL:
+            return False
 
     # Quick weekend check
     if _now_cst().weekday() >= 5:
-        _trading_day_cache.update({"date": today_str, "is_trading": False})
+        _trading_day_cache.update({"date": today_str, "is_trading": False,
+                                   "checked_at": now_mono})
         return False
 
     is_trading = None
@@ -100,7 +130,7 @@ def _is_trading_day() -> bool:
     if not is_trading:
         try:
             import json as _json
-            url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000001,day,,,1,qfq'
+            url = 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000001,day,,,1,qfq'
             r = req_lib.get(url, timeout=10)
             data = _json.loads(r.text)
             stock_data = (data.get('data') or {}).get('sh000001', {})
@@ -108,19 +138,20 @@ def _is_trading_day() -> bool:
             if klines and len(klines) > 0:
                 last_trade_date = klines[-1][0]
                 is_trading = (last_trade_date == today_str)
-                log.info(f"Trading day check (Tencent fallback): last={last_trade_date}, is_trading={is_trading}")
+                log.info(f"Trading day check (Tencent fallback): last={last_trade_date}, "
+                         f"is_trading={is_trading}")
         except Exception as e2:
             log.warning(f"Trading day check (Tencent fallback) also failed: {e2}")
 
     if is_trading is None:
         # 接口都不通时，工作日默认当交易日（宁可多跑一次也不漏扫）
-        weekday = _now_cst().weekday()
-        fallback = weekday < 5  # 周一~周五
+        fallback = _now_cst().weekday() < 5
         log.warning(f"Trading day check failed on all sources, "
                     f"fallback to weekday check: {'交易日' if fallback else '周末'}")
         is_trading = fallback
 
-    _trading_day_cache.update({"date": today_str, "is_trading": is_trading})
+    _trading_day_cache.update({"date": today_str, "is_trading": is_trading,
+                               "checked_at": now_mono})
     return is_trading
 
 
@@ -128,7 +159,6 @@ def _is_trading_window() -> bool:
     if not _is_trading_day():
         return False
     t = _now_cst().time()
-    from datetime import time as dt_time
     return dt_time(9, 15) <= t <= dt_time(15, 0)
 
 
@@ -221,50 +251,146 @@ def deploy_to_r2():
 
 
 # ---------------------------------------------------------------------------
-# Core scan pipeline
+# Core scan pipeline — 子进程 + 硬超时
 # ---------------------------------------------------------------------------
+def _run_scan_subprocess(timeout: int):
+    """跑一轮 scan_once.py，超时则杀掉整个进程组。
+
+    Returns:
+        (exit_code, timed_out)
+    """
+    kwargs = {}
+    if os.name == "posix":
+        # 新建进程组，超时时能连同它派生的所有子进程一起杀干净
+        kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(
+        [sys.executable, "-u", SCAN_SCRIPT],
+        cwd=BASE_DIR,
+        stdout=None,   # 直接继承，日志汇入容器 stdout
+        stderr=None,
+        **kwargs,
+    )
+    try:
+        return proc.wait(timeout=timeout), False
+    except subprocess.TimeoutExpired:
+        log.error(f"扫描子进程超过 {timeout}s 未完成，强制终止 (pid={proc.pid})")
+        _kill_process_tree(proc)
+        return None, True
+
+
+def _kill_process_tree(proc):
+    """先温和终止再强杀，确保卡在系统调用里的子进程一定被清掉。
+
+    Windows 上没有 SIGKILL，用 terminate()/kill() 兜底 (两者都是
+    TerminateProcess，重复调一次无害)。
+    """
+    import signal
+
+    def _signal_all(hard: bool):
+        if os.name == "posix":
+            sig = signal.SIGKILL if hard else signal.SIGTERM
+            try:
+                # 杀整个进程组 — 扫描进程自己可能还派生了子进程
+                os.killpg(os.getpgid(proc.pid), sig)
+                return
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        try:
+            proc.kill() if hard else proc.terminate()
+        except OSError:
+            pass
+
+    _signal_all(hard=False)
+    try:
+        proc.wait(timeout=10)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+
+    _signal_all(hard=True)
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        log.error(f"子进程 {proc.pid} 强杀后仍未退出")
+
+
 def run_scan() -> str:
+    import time as _time
+
     with _lock:
         if _state["is_running"]:
             return "扫描正在进行中"
         _state["is_running"] = True
+        _state["running_since"] = _time.monotonic()
 
     trading_note = ""
     if not _is_trading_window():
         trading_note = "（当前非交易时段，数据可能为上一交易日）"
 
+    # 月K缓存不存在 = 冷启动，要建全市场 ~5000 只的缓存，给更长的超时
+    is_cold = not os.path.exists(CACHE_FILE)
+    timeout = SCAN_TIMEOUT_COLD if is_cold else SCAN_TIMEOUT_WARM
+    started = _time.monotonic()
+
     try:
-        log.info("开始扫描 ...")
-        import fetch_data
-        import generate_report
+        log.info(f"开始扫描 ... (子进程, 超时 {timeout}s{', 冷启动' if is_cold else ''})")
+        code, timed_out = _run_scan_subprocess(timeout)
+        duration = _time.monotonic() - started
 
-        fetch_data.main()
-        generate_report.main()
+        if timed_out:
+            msg = f"扫描超时 ({timeout}s) 已终止，保留上一版报告 {trading_note}"
+            log.error(msg)
+            with _lock:
+                _state["last_error"] = f"scan timeout after {timeout}s"
+                _state["consecutive_failures"] += 1
+                _state["timeouts"] += 1
+                _state["last_duration"] = duration
+            return msg
 
-        # Deploy to Cloudflare R2
-        deploy_to_r2()
+        if code == EXIT_OK:
+            deploy_to_r2()
+            now_str = _now_cst().strftime("%Y-%m-%d %H:%M:%S")
+            status = f"最近更新: {now_str} CST {trading_note}"
+            log.info(f"{status} (耗时 {duration:.1f}s)")
+            with _lock:
+                _state["last_update"] = status
+                _state["last_error"] = ""
+                _state["initial_scan_done"] = True
+                _state["consecutive_failures"] = 0
+                _state["last_duration"] = duration
+            return status
 
-        now_str = _now_cst().strftime("%Y-%m-%d %H:%M:%S")
-        status = f"最近更新: {now_str} CST {trading_note}"
-        log.info(status)
+        if code == EXIT_SKIPPED:
+            msg = f"本轮跳过 (数据源不可达或无结果)，保留上一版报告 {trading_note}"
+            log.warning(msg)
+            with _lock:
+                _state["last_error"] = "scan skipped: datasources unreachable"
+                _state["consecutive_failures"] += 1
+                _state["last_duration"] = duration
+                # 跳过也算跑通了一轮，避免非交易日永远卡在"首扫未完成"
+                _state["initial_scan_done"] = True
+            return msg
 
+        msg = f"扫描出错 (exit={code}) {trading_note}"
+        log.error(msg)
         with _lock:
-            _state["last_update"] = status
-            _state["last_error"] = ""
-            _state["initial_scan_done"] = True
-        return status
+            _state["last_error"] = f"scan exited with code {code}"
+            _state["consecutive_failures"] += 1
+            _state["last_duration"] = duration
+        return msg
 
     except Exception as exc:
-        tb = traceback.format_exc()
-        log.error("扫描出错:\n%s", tb)
-        err_msg = f"扫描出错: {exc} {trading_note}"
+        log.error("扫描调度出错:\n%s", traceback.format_exc())
         with _lock:
             _state["last_error"] = str(exc)
-        return err_msg
+            _state["consecutive_failures"] += 1
+        return f"扫描出错: {exc} {trading_note}"
 
     finally:
         with _lock:
             _state["is_running"] = False
+            _state["running_since"] = None
 
 
 # ---------------------------------------------------------------------------
@@ -290,58 +416,115 @@ def _scheduled_scan():
         log.exception("Background scan failed")
 
 
-scheduler.add_job(
-    _scheduled_scan,
-    "interval",
-    seconds=SCAN_INTERVAL_SECONDS,
-    id="periodic_scan",
-    max_instances=1,
-    coalesce=True,
-)
+def _start_background_work():
+    """启动首扫线程和定时任务。由 FastAPI lifespan 调用，不在 import 时执行 ——
+    import 时启副作用会让多 worker 部署重复扫描，也让模块无法被安全导入。"""
+    threading.Thread(target=run_scan, name="initial-scan", daemon=True).start()
 
-# ---------------------------------------------------------------------------
-# Initial scan
-# ---------------------------------------------------------------------------
-def _initial_scan():
-    log.info("Running initial scan on startup ...")
-    run_scan()
-    log.info("Initial scan complete.")
+    scheduler.add_job(
+        _scheduled_scan,
+        "interval",
+        seconds=SCAN_INTERVAL_SECONDS,
+        id="periodic_scan",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=30,
+    )
+    scheduler.start()
+    log.info(f"Scheduler started (every {SCAN_INTERVAL_SECONDS}s)")
 
-
-threading.Thread(target=_initial_scan, daemon=True).start()
-scheduler.start()
 
 # ---------------------------------------------------------------------------
 # FastAPI app
 # ---------------------------------------------------------------------------
-app = FastAPI(title="A股历史新高雷达")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    _start_background_work()
+    yield
+    scheduler.shutdown(wait=False)
+
+
+app = FastAPI(title="A股历史新高雷达", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 _LOADING_PAGE = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>A股历史新高雷达</title>
+<meta http-equiv="refresh" content="30">
 <style>body{margin:0;background:#0a0a1a;display:flex;align-items:center;
 justify-content:center;height:100vh;color:#8888aa;font-family:sans-serif;
 font-size:1.2rem}</style></head>
-<body>报告生成中，请稍候刷新页面...</body></html>"""
+<body>报告生成中，请稍候...</body></html>"""
+
+# index.html 有 90KB+，每次请求都重读整个文件很浪费；按 mtime 缓存
+_index_cache = {"mtime": None, "content": None}
+_index_lock = threading.Lock()
+
+
+def _read_index():
+    """Return the current report HTML, or None if it hasn't been generated yet."""
+    try:
+        mtime = os.path.getmtime(INDEX_FILE)
+    except OSError:
+        return None
+    with _index_lock:
+        if _index_cache["mtime"] == mtime:
+            return _index_cache["content"]
+    try:
+        with open(INDEX_FILE, "r", encoding="utf-8") as f:
+            content = f.read()
+    except OSError:
+        return None
+    with _index_lock:
+        _index_cache.update({"mtime": mtime, "content": content})
+    return content
 
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
     """Serve the report HTML directly as the main page."""
-    if os.path.exists(INDEX_FILE):
-        with open(INDEX_FILE, "r", encoding="utf-8") as f:
-            return HTMLResponse(content=f.read())
-    return HTMLResponse(content=_LOADING_PAGE)
+    content = _read_index()
+    if content is None:
+        return HTMLResponse(content=_LOADING_PAGE)
+    return HTMLResponse(content=content,
+                        headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/status")
 async def status():
     """Return scan status as JSON."""
+    import time as _time
     with _lock:
-        return JSONResponse({
+        running_since = _state["running_since"]
+        payload = {
             "last_update": _state["last_update"],
             "is_running": _state["is_running"],
             "last_error": _state["last_error"],
-        })
+            "last_duration_sec": round(_state["last_duration"], 1),
+            "consecutive_failures": _state["consecutive_failures"],
+            "timeouts": _state["timeouts"],
+            "running_for_sec": (round(_time.monotonic() - running_since, 1)
+                                if running_since else 0),
+        }
+    try:
+        payload["report_age_sec"] = round(_time.time() - os.path.getmtime(INDEX_FILE), 1)
+    except OSError:
+        payload["report_age_sec"] = None
+    return JSONResponse(payload)
+
+
+@app.get("/healthz")
+async def healthz():
+    """存活探针: 报告长时间不更新即视为不健康 (交易时段内)。"""
+    import time as _time
+    try:
+        age = _time.time() - os.path.getmtime(INDEX_FILE)
+    except OSError:
+        age = None
+    stale = _is_trading_window() and (age is None or age > 15 * 60)
+    return JSONResponse(
+        {"ok": not stale, "report_age_sec": None if age is None else round(age, 1)},
+        status_code=503 if stale else 200,
+    )
 
 
 # ---------------------------------------------------------------------------

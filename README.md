@@ -26,7 +26,8 @@ pinned: false
 
 ```
 AShareATHTracker/
-├── app.py                    # FastAPI 入口 + APScheduler 定时任务
+├── app.py                    # FastAPI 入口 + APScheduler + 扫描子进程监管
+├── scan_once.py              # 单轮扫描入口 (独立子进程，可被硬超时 kill)
 ├── fetch_data.py             # 主流水线：筛选 → 指标计算 → 数据富化
 ├── generate_report.py        # 将 JSON 数据注入 HTML 模板生成报告
 ├── output_report.html        # 报告模板 (ECharts + TailwindCSS + GSAP)
@@ -46,16 +47,21 @@ AShareATHTracker/
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│  app.py — FastAPI + APScheduler (60s 周期)               │
-│    GET /           → 直接返回报告 HTML                    │
+│  app.py — FastAPI + APScheduler (60s 周期) · 只做监管     │
+│    GET /           → 直接返回报告 HTML (按 mtime 缓存)    │
 │    GET /api/status → 运行状态 JSON                       │
+│    GET /healthz    → 报告陈旧则返回 503                  │
 └──────────────┬──────────────────────┬────────────────────┘
                │ run_scan()           │ deploy_to_r2()
-               ▼                      ▼
-┌──────────────────────────┐   ┌─────────────────┐
-│  fetch_data.py           │   │ Cloudflare R2   │
-│  (12 步流水线)            │   └─────────────────┘
-└──────────────┬───────────┘
+               │ ↓ subprocess + 硬超时 ▼
+               │                ┌─────────────────┐
+               │                │ Cloudflare R2   │
+               │                └─────────────────┘
+               ▼
+┌──────────────────────────────────────────────────────────┐
+│  scan_once.py (独立进程) → fetch_data.py (12 步流水线)    │
+│                          → generate_report.py            │
+└──────────────┬───────────────────────────────────────────┘
                │ 只调用 aggregator
                ▼
 ┌──────────────────────────────────────────────────────────┐
@@ -73,6 +79,25 @@ easyquotation  tencent     ths       eastmoney
 - `fetch_data.py` 不直接调用任何数据源，统一通过 `aggregator.py` 访问
 - 新增数据源只需：① 创建 `datasources/xxx.py` ② 在 `aggregator.py` 接入
 - 三层重试机制：HTTP 层 (urllib3 Retry) → 批量任务超时 (ThreadPoolExecutor) → 应用层 (@retry 装饰器)
+
+**为什么扫描跑在子进程里：**
+
+Python 无法中断卡在阻塞系统调用里的线程。同进程扫描时，任意一个数据源挂起
+（尤其是没传 `timeout` 的第三方库调用）就会让这一轮扫描永远回不来，
+APScheduler 的 `max_instances=1` 于是把之后每次触发都跳过，报告永久停更 —— 
+表现为日志里刷屏 `maximum number of running instances reached (1)`。
+
+放进子进程后，父进程可以直接 kill 掉超时的那一轮，Web 服务、磁盘缓存
+和上一版报告都不受影响，下一轮照常开始。配套的三条约束：
+
+| 机制 | 位置 | 作用 |
+|------|------|------|
+| 子进程硬超时 | `app.py` `_run_scan_subprocess` | 温和终止 → 强杀整个进程组 |
+| 线程池不等待卡死 worker | `aggregator.bounded_pool` | `shutdown(wait=False, cancel_futures=True)`，让 `BATCH_TIMEOUT` 真正成为上限 |
+| 退出跳过线程 join | `scan_once._exit` | `os._exit` 绕过对已放弃线程的等待 |
+
+所有 JSON 与报告 HTML 均为**原子写**（临时文件 + `os.replace`），
+扫描进程被杀不会留下损坏的缓存，Web 进程也不会读到写了一半的报告。
 
 ## 主流水线
 
@@ -167,19 +192,31 @@ MA20 正偏离    × 1  (上限 20 分)
 ## 超时与容错配置
 
 ```python
-# HTTP 请求超时
+# HTTP 请求超时 (datasources/__init__.py)
 TIMEOUT      = 8s    # 普通 API
 TIMEOUT_LONG = 15s   # 大数据量 API
 
-# 批量任务超时 (ThreadPoolExecutor)
-BATCH_TIMEOUT_LARGE  = 300s   # 月K全量扫描 (~5000 只)
-BATCH_TIMEOUT_MEDIUM = 180s   # 验证/换手率/人气 (~100-200 只)
-BATCH_TIMEOUT_SMALL  = 120s   # 概念/公告/日K预取
-BATCH_TIMEOUT_MINI   = 90s    # 行业排名 (~84 只)
+# 批量任务超时 (bounded_pool + as_completed)
+BATCH_TIMEOUT['large']  = 300s  # 月K全量扫描 (~5000 只，仅冷启动)
+BATCH_TIMEOUT['medium'] = 15s   # 验证/换手率/人气
+BATCH_TIMEOUT['small']  = 12s   # 概念/公告/日K预取
+BATCH_TIMEOUT['mini']   = 10s   # 行业排名
+
+# 情绪历史回补预算 (fetch_data.py)
+BACKFILL_BUDGET_SECONDS = 90    # 超时即停，剩余日期下轮继续
+
+# 单轮扫描硬超时 (app.py)
+SCAN_TIMEOUT_WARM = 420s        # 常规轮次
+SCAN_TIMEOUT_COLD = 1500s       # 冷启动 (要重建全市场月K缓存)
 
 # HTTP 层自动重试
 urllib3.Retry(total=2, backoff_factor=0.3, status_forcelist=[502, 503, 504])
 ```
+
+> ⚠ `easyquotation` 库内部所有请求都**不传 timeout**（`helpers.update_stock_codes`
+> 与 `basequotation.get_stocks_by_range`）。`datasources/easyquotation_ds.py`
+> 负责把超时强制注入这两条路径 —— 换宿主机/出口 IP 后最容易在这里挂死。
+> 新增任何绕过 `SmartSession` 的第三方 HTTP 调用时，务必确认它有超时。
 
 ## 部署
 
@@ -196,8 +233,9 @@ docker run -p 7860:7860 ath-tracker
 
 ```bash
 pip install -r requirements.txt
-python fetch_data.py        # 单次运行流水线
-python generate_report.py   # 生成报告
+python scan_once.py         # 跑一轮完整扫描并生成报告 (退出码 0成功/2跳过/1出错)
+python fetch_data.py        # 只跑数据流水线
+python generate_report.py   # 只从已有 JSON 生成报告
 python app.py               # 启动服务 + 定时任务
 ```
 

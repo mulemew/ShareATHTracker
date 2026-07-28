@@ -39,10 +39,37 @@ CACHE_FILE = os.path.join(_DIR, 'historical_highs.json')
 RESULT_FILE = os.path.join(_DIR, 'new_high_stocks.json')
 SENTIMENT_HISTORY_FILE = os.path.join(_DIR, 'sentiment_history.json')
 
+# 情绪历史回补的墙钟预算 (秒)。回补是逐日串行请求，冷启动最坏要补 ~30 个交易日；
+# 超预算就停下，剩余日期下轮继续，避免把首轮扫描拖到被超时杀掉。
+BACKFILL_BUDGET_SECONDS = 90
+
 _initialized = False          # 情绪回补仅首次成功后置 True
 _last_health = None           # 最近一次健康检查结果 (dict)
 _last_is_trading_day = None   # 最近一次交易日判断 (bool)
 _last_trade_date = ''         # 最近交易日日期 (YYYY-MM-DD)
+
+
+def _write_json_atomic(path, data, **dump_kwargs):
+    """先写临时文件再 os.replace — 避免写到一半被中断留下损坏的 JSON。
+
+    historical_highs.json 尤其重要: 它是全市场 ~5000 只的月K缓存，
+    损坏后要重跑一次全量扫描才能重建。
+    """
+    import tempfile
+    dump_kwargs.setdefault('ensure_ascii', False)
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp_path = tempfile.mkstemp(dir=directory, suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, **dump_kwargs)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def preflight_check():
@@ -94,8 +121,7 @@ def fetch_all_historical_highs(stock_list):
     fresh = aggregator.fetch_monthly_klines_batch(to_fetch)
     results.update(fresh)
 
-    with open(CACHE_FILE, 'w') as f:
-        json.dump(results, f, ensure_ascii=False)
+    _write_json_atomic(CACHE_FILE, results)
     logger.info(f"Cached {len(results)} stocks to {CACHE_FILE}")
 
     return results
@@ -208,8 +234,7 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
                   f"fresh ATH={true_ath:.2f}, today_high={today_high:.2f}")
 
     if cache_updated:
-        with open(CACHE_FILE, 'w') as f:
-            json.dump(cached, f, ensure_ascii=False)
+        _write_json_atomic(CACHE_FILE, cached)
         logger.info(f"Cache updated ({len(cached)} stocks)")
 
     logger.info(f"Pass 2: {len(new_highs)} verified new-high stocks")
@@ -938,9 +963,20 @@ def ensure_sentiment_history():
         backfill_errors = 0
         consecutive_failures = 0
         max_consecutive_failures = 5
+        # 回补是逐日串行的网络请求，最多可能 ~30 个交易日 × 2 个接口。
+        # 给整体一个墙钟上限，避免慢源把冷启动的首轮扫描拖到超时被杀；
+        # 没补完的部分下轮扫描会继续 (未补的日期仍满足 needs_backfill)。
+        import time as _time
+        deadline = _time.monotonic() + BACKFILL_BUDGET_SECONDS
+        truncated = False
         d = date.today() - timedelta(days=1)
         end_d = date.today() - timedelta(days=60)  # 足够覆盖~30个交易日(含长假)
         while d > end_d:
+            if _time.monotonic() > deadline:
+                logger.warning(f"[backfill] 达到 {BACKFILL_BUDGET_SECONDS}s 时间预算，"
+                               f"剩余日期留待下轮补齐")
+                truncated = True
+                break
             if consecutive_failures >= max_consecutive_failures:
                 logger.info(f"[backfill] 连续 {max_consecutive_failures} 次失败，提前终止回补")
                 break
@@ -1027,32 +1063,36 @@ def ensure_sentiment_history():
             logger.info(f"Recalculated cycle_score/phase for {recalc_count} historical records")
 
         if backfill_count or recalc_count:
-            with open(SENTIMENT_HISTORY_FILE, 'w') as f:
-                json.dump(history, f, ensure_ascii=False, indent=2)
+            _write_json_atomic(SENTIMENT_HISTORY_FILE, history, indent=2)
             if backfill_count:
                 logger.info(f"Backfilled {backfill_count} historical sentiment records"
                       f"{f' ({backfill_errors} errors)' if backfill_errors else ''}")
 
-        # 仅在回补无大面积失败时标记完成，否则下次启动仍会重试
-        if backfill_errors <= 3:
+        # 仅在回补完整且无大面积失败时标记完成，否则下次扫描继续补
+        if backfill_errors <= 3 and not truncated:
             _initialized = True
+        elif truncated:
+            logger.info("[backfill] 本轮未补完，下轮扫描继续")
         else:
             logger.warning(f"[backfill] {backfill_errors} errors, 下次启动将重试回补")
 
-        # 回补缺少 hot_boards 的历史记录
+        # 回补缺少 hot_boards 的历史记录 (共用同一份时间预算)
         hot_backfill = 0
         try:
             from datasources import ths as _ths
             for entry in history:
                 if 'hot_boards' not in entry:
+                    if _time.monotonic() > deadline:
+                        logger.warning("[backfill] hot_boards 回补达到时间预算，剩余留待下轮")
+                        _initialized = False
+                        break
                     d_compact = entry['date'].replace('-', '')
                     hot = _ths.fetch_hot_boards_for_date(d_compact)
                     if hot:
                         entry['hot_boards'] = hot
                         hot_backfill += 1
             if hot_backfill:
-                with open(SENTIMENT_HISTORY_FILE, 'w') as f:
-                    json.dump(history, f, ensure_ascii=False, indent=2)
+                _write_json_atomic(SENTIMENT_HISTORY_FILE, history, indent=2)
                 logger.info(f"Backfilled hot_boards for {hot_backfill} historical records")
         except Exception as e:
             logger.warning(f"Hot boards backfill failed: {e}")
@@ -1073,7 +1113,7 @@ def main():
 
     if not aggregator.can_run_scan():
         logger.error("核心数据源均不可达，跳过本轮扫描")
-        return
+        return 'skipped'
 
     in_trading_hours = _is_in_trading_hours()
     # 交易时段 = 交易日 + 在交易时间窗口内
@@ -1146,12 +1186,10 @@ def main():
             'advance_decline_ratio': sentiment['advance_decline_ratio'],
         })
         history = history[-60:]
-        with open(history_file, 'w') as f:
-            json.dump(history, f, ensure_ascii=False, indent=2)
+        _write_json_atomic(history_file, history, indent=2)
 
     sentiment_file = os.path.join(_DIR, 'market_sentiment.json')
-    with open(sentiment_file, 'w') as f:
-        json.dump(sentiment, f, ensure_ascii=False, indent=2)
+    _write_json_atomic(sentiment_file, sentiment, indent=2)
     logger.info(f"Market sentiment saved to {sentiment_file}")
 
     # Step 0: Get stock list
@@ -1173,9 +1211,8 @@ def main():
 
     if not new_highs:
         logger.info("No stocks found hitting all-time highs today.")
-        with open(RESULT_FILE, 'w') as f:
-            json.dump([], f)
-        return
+        _write_json_atomic(RESULT_FILE, [])
+        return 'empty'
 
     # Step 4: Set defaults & supplement daily klines for stocks missing from verify cache
     for s in new_highs:
@@ -1263,8 +1300,7 @@ def main():
             stock_summary = ', '.join(f"{s['name']}({s['type']})" for s in c.get('stocks', [])[:5])
             logger.info(f"[{c['name']}] 连续{c['days']}天 核心票: {stock_summary or '无'}")
     sentiment_file = os.path.join(_DIR, 'market_sentiment.json')
-    with open(sentiment_file, 'w') as f:
-        json.dump(sentiment, f, ensure_ascii=False, indent=2)
+    _write_json_atomic(sentiment_file, sentiment, indent=2)
     logger.info(f"Sentiment updated with hottest data and re-saved")
 
     # Save board rankings
@@ -1275,8 +1311,7 @@ def main():
         board_ranks_output[name] = chg
         if info.get('id'):
             board_ranks_output[info['id']] = chg
-    with open(board_ranks_file, 'w') as f:
-        json.dump(board_ranks_output, f, ensure_ascii=False, separators=(',', ':'))
+    _write_json_atomic(board_ranks_file, board_ranks_output, separators=(',', ':'))
     logger.info(f"Board rankings saved (THS): {len(board_ranks)} boards ({len(board_ranks_output)} keys incl. IDs)")
 
     # Append top5 hot boards to today's sentiment_history entry
@@ -1290,21 +1325,25 @@ def main():
             if entry.get('date') == today_date:
                 entry['hot_boards'] = hot_boards
                 break
-        with open(history_file, 'w') as f:
-            json.dump(history, f, ensure_ascii=False, indent=2)
+        _write_json_atomic(history_file, history, indent=2)
         logger.info(f"Hot boards top5 appended to sentiment_history for {today_date}")
 
     # Save industry index changes + Fetch popularity (parallel)
-    from concurrent.futures import ThreadPoolExecutor as _TPE
-    with _TPE(max_workers=2) as _pool:
+    # 两个 result() 都要带超时 —— 不带的话这里就是流水线上最后一个无界等待点
+    with aggregator.bounded_pool(2) as _pool:
         _f_ind = _pool.submit(aggregator.supplement_industry_chg, industry_chg_map)
         _f_pop = _pool.submit(fetch_popularity, new_highs)
-        _f_ind.result()  # supplement_industry_chg modifies industry_chg_map in place
-        new_highs = _f_pop.result()
+        try:
+            _f_ind.result(timeout=60)  # supplement_industry_chg modifies map in place
+        except Exception as e:
+            logger.warning(f"行业涨跌幅补充失败: {e}")
+        try:
+            new_highs = _f_pop.result(timeout=60)
+        except Exception as e:
+            logger.warning(f"人气排名获取失败: {e}")
 
     industry_chg_file = os.path.join(os.path.dirname(__file__), 'industry_chg.json')
-    with open(industry_chg_file, 'w') as f:
-        json.dump(industry_chg_map, f, ensure_ascii=False, separators=(',', ':'))
+    _write_json_atomic(industry_chg_file, industry_chg_map, separators=(',', ':'))
     logger.info(f"Industry index changes saved: {len(industry_chg_map)} industries")
 
     # Sort by strength score
@@ -1328,9 +1367,10 @@ def main():
             n_tags = len((s.get('concept', '') or '').split('/'))
             row['concept_codes'] = '/'.join(codes[:n_tags])
         output.append(row)
-    with open(RESULT_FILE, 'w') as f:
-        json.dump(output, f, ensure_ascii=False, indent=2)
+    _write_json_atomic(RESULT_FILE, output, indent=2)
     logger.info(f"Results saved to {RESULT_FILE}")
+    return 'ok'
+
 
 if __name__ == '__main__':
     main()

@@ -21,6 +21,24 @@ SENTIMENT_HISTORY_FILE = os.path.join(os.path.dirname(__file__), 'sentiment_hist
 OUTPUT_FILE = os.path.join(os.path.dirname(__file__), 'index.html')
 
 
+def _write_atomic(path, text):
+    """先写临时文件再 os.replace —— 读者要么看到旧版本要么看到新版本，不会看到半截。"""
+    import tempfile
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp_path = tempfile.mkstemp(dir=directory, suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
 def main():
     # Read data
     with open(DATA_FILE, 'r', encoding='utf-8') as f:
@@ -111,9 +129,9 @@ def main():
         html,
     )
 
-    # Write output
-    with open(OUTPUT_FILE, 'w', encoding='utf-8') as f:
-        f.write(html)
+    # Write output — 原子替换。扫描跑在独立子进程里，Web 进程随时可能读这个文件，
+    # 直接覆盖写会让请求读到写了一半的 HTML。
+    _write_atomic(OUTPUT_FILE, html)
 
     logger.info(f"报告生成完成: {OUTPUT_FILE}, {len(stocks)}只股票, 日期={today}")
 

@@ -16,7 +16,7 @@ import json
 import os
 import tempfile
 import threading
-from datetime import date
+import time
 
 from requests.adapters import HTTPAdapter
 from easyquotation import helpers
@@ -26,12 +26,16 @@ _logger = logging.getLogger('datasources.easyquotation')
 
 from datasources import POOL_SIZE, TIMEOUT, TIMEOUT_LONG, session, classify_error
 
-# Module-level cache for stock code updates
-_last_code_update_date = None
 _codes_lock = threading.Lock()
 
 # easyquotation 官方代码表地址 (与 helpers.update_stock_codes 一致)
 _STOCK_CODES_URL = "https://shidenggui.com/easy/stock_codes.json"
+
+# 代码表最短刷新间隔。判据必须落在文件系统上而不是进程内变量 ——
+# 扫描每轮都是新子进程 (scan_once.py)，进程内标记每次都会重置，
+# 结果就是每分钟去敲一次 shidenggui.com 那个个人站点，既浪费时间
+# 又有被限流/封禁的风险 (而它正是最初把整轮扫描挂死的那个域名)。
+_CODES_MAX_AGE_SECONDS = 12 * 3600
 
 
 def _force_session_timeout(sess, timeout):
@@ -94,6 +98,14 @@ def _update_stock_codes_safe():
         return False
 
 
+def _codes_file_age_seconds():
+    """本地代码表的年龄 (秒)。文件不存在返回 None。"""
+    try:
+        return time.time() - os.path.getmtime(helpers.STOCK_CODE_PATH)
+    except OSError:
+        return None
+
+
 def get_all_codes():
     """Get all A-share codes, categorized by board.
     Uses broad prefix matching to be future-proof for new code ranges.
@@ -101,16 +113,17 @@ def get_all_codes():
     代码表刷新失败时回退到磁盘上已有的表 (easyquotation 自带一份)。
     代码表略微陈旧无害: 新上市股票月K不足6条，本来就会被 ATH 筛选跳过。
     """
-    global _last_code_update_date
-    today = date.today()
-
     with _codes_lock:
-        if _last_code_update_date != today:
-            # 无论刷新成功与否都记为"今日已尝试"，避免失败时每轮重试拖慢扫描
-            _update_stock_codes_safe()
-            _last_code_update_date = today
+        age = _codes_file_age_seconds()
+        if age is None or age > _CODES_MAX_AGE_SECONDS:
+            # 刷新失败时 touch 一下 mtime，避免每轮都去重试拖慢扫描
+            if not _update_stock_codes_safe() and age is not None:
+                try:
+                    os.utime(helpers.STOCK_CODE_PATH, None)
+                except OSError:
+                    pass
         else:
-            _logger.debug("股票代码今日已更新, 跳过")
+            _logger.debug(f"股票代码表 {age / 3600:.1f} 小时前刷新过, 跳过")
 
     try:
         codes = helpers.get_stock_codes()

@@ -27,13 +27,19 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
-from apscheduler.schedulers.background import BackgroundScheduler
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 CST = timezone(timedelta(hours=8))
-SCAN_INTERVAL_SECONDS = 60
+
+# 扫描节奏: 跑完歇 SCAN_MIN_GAP_SECONDS 再跑下一轮，而不是按固定间隔触发。
+# 固定间隔 (原来是 60s) 有个隐蔽的量化损失: 只要单轮耗时超过间隔一点点，
+# 下一轮就得等到再下一个整点，实际周期被向上取整。实测单轮 77s / 间隔 60s
+# 时实际周期是 120s —— 白白扔掉 43 秒。自循环下周期就是"耗时 + 间隙"。
+SCAN_MIN_GAP_SECONDS = 5
+# 非交易时段的空转检查间隔
+IDLE_POLL_SECONDS = 60
 
 # 子进程硬超时。冷启动要把全市场 ~5000 只的月K缓存建起来 (BATCH_TIMEOUT['large']=300s)，
 # 所以首轮给足；缓存建好后正常一轮只要几十秒，超时收紧到能卡住一轮但不卡住一天。
@@ -394,44 +400,53 @@ def run_scan() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Background scheduler
+# Scan loop
 # ---------------------------------------------------------------------------
-scheduler = BackgroundScheduler(daemon=True)
+_stop_event = threading.Event()
 
 
-def _scheduled_scan():
+def _should_scan_now() -> bool:
+    """首扫未完成时无条件跑；之后只在交易时段跑。"""
     with _lock:
         initial_done = _state["initial_scan_done"]
-    if initial_done and not _is_trading_day():
-        log.info("非交易日，跳过扫描")
-        return
-    if initial_done and not _is_trading_window():
-        log.info("非交易时段，跳过扫描")
-        return
     if not initial_done:
         log.info("首次扫描尚未完成，继续执行")
-    try:
-        run_scan()
-    except Exception:
-        log.exception("Background scan failed")
+        return True
+    if not _is_trading_day():
+        log.info("非交易日，跳过扫描")
+        return False
+    if not _is_trading_window():
+        log.info("非交易时段，跳过扫描")
+        return False
+    return True
+
+
+def _scan_loop():
+    """自循环: 跑完歇一小会再跑下一轮。
+
+    取代原来的 APScheduler 固定间隔触发 —— 那种模式下单轮一旦超过间隔，
+    下一轮要等到再下一个整点，而且会持续打印
+    `maximum number of running instances reached (1)`，
+    和真正的挂死长得一模一样，非常容易误判。
+    """
+    while not _stop_event.is_set():
+        gap = SCAN_MIN_GAP_SECONDS
+        try:
+            if _should_scan_now():
+                run_scan()
+            else:
+                gap = IDLE_POLL_SECONDS
+        except Exception:
+            log.exception("Background scan failed")
+        _stop_event.wait(gap)
 
 
 def _start_background_work():
-    """启动首扫线程和定时任务。由 FastAPI lifespan 调用，不在 import 时执行 ——
+    """启动扫描循环。由 FastAPI lifespan 调用，不在 import 时执行 ——
     import 时启副作用会让多 worker 部署重复扫描，也让模块无法被安全导入。"""
-    threading.Thread(target=run_scan, name="initial-scan", daemon=True).start()
-
-    scheduler.add_job(
-        _scheduled_scan,
-        "interval",
-        seconds=SCAN_INTERVAL_SECONDS,
-        id="periodic_scan",
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=30,
-    )
-    scheduler.start()
-    log.info(f"Scheduler started (every {SCAN_INTERVAL_SECONDS}s)")
+    threading.Thread(target=_scan_loop, name="scan-loop", daemon=True).start()
+    log.info(f"Scan loop started (轮次间隔 {SCAN_MIN_GAP_SECONDS}s, "
+             f"空闲轮询 {IDLE_POLL_SECONDS}s)")
 
 
 # ---------------------------------------------------------------------------
@@ -441,7 +456,7 @@ def _start_background_work():
 async def lifespan(_app: FastAPI):
     _start_background_work()
     yield
-    scheduler.shutdown(wait=False)
+    _stop_event.set()
 
 
 app = FastAPI(title="A股历史新高雷达", lifespan=lifespan)

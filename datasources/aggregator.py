@@ -44,16 +44,127 @@ def bounded_pool(max_workers):
 #  数据源连通性检查
 # =====================================================================
 
+HEALTH_PROBE_TIMEOUT = 20   # 全部探测并发跑完的上限，超时者按不可达处理
+
+
+def _probe_ths_kline():
+    """同花顺K线 (d.10jqka.com.cn) — K线主源。"""
+    ths_kl_test = ths.fetch_monthly_kline('sh', '000001')
+    if ths_kl_test and ths_kl_test.get('month_count', 0) > 0:
+        logger.info(f"[health] 同花顺K线 (d.10jqka) OK, 上证月K={ths_kl_test['month_count']}条")
+        return True, {}
+    logger.warning("[health] 同花顺K线 (d.10jqka) 返回空数据")
+    return False, {}
+
+
+def _probe_em_kline(today_str):
+    """东方财富K线 (push2his) — 同时用于判断交易日。"""
+    url = ("https://push2his.eastmoney.com/api/qt/stock/kline/get"
+           "?secid=1.000001&fields1=f1&fields2=f51&klt=101&fqt=0"
+           "&end=20991231&lmt=1")
+    try:
+        r = session.get(url, timeout=TIMEOUT)
+        ltd = r.json()["data"]["klines"][-1].split(",")[0]
+    except (RequestsConnectionError, ConnectionError, OSError) as e:
+        logger.warning(f"[health] 东方财富K线 (push2his) 不可达: {classify_error(e)}")
+        return False, {}
+    except Exception as e:
+        logger.warning(f"[health] 东方财富K线 (push2his) 异常: {classify_error(e)}")
+        return False, {}
+    is_trading = (ltd == today_str)
+    logger.info(f"[health] 东方财富K线 (push2his) OK, 最近交易日={ltd}, "
+                f"今日{'是' if is_trading else '非'}交易日")
+    return True, {'last_trade_date': ltd, 'is_trading': is_trading}
+
+
+def _probe_tencent():
+    """腾讯 (web.ifzq.gtimg.cn) — 快速拉取上证指数日K验证。"""
+    ref = tencent.fetch_daily_kline('sh', '000001', days=1)
+    if ref and len(ref) > 0:
+        tx_last_date = ref[-1][0]
+        logger.info(f"[health] 腾讯 OK, 最近K线日期={tx_last_date}")
+        return True, {'tencent_last_date': tx_last_date}
+    logger.warning("[health] 腾讯返回空数据")
+    return False, {}
+
+
+def _probe_ths_pool():
+    """同花顺涨停池 (data.10jqka.com.cn)。
+
+    ValueError 表示网络通但今日无数据 (非交易日/盘前)，需要在并发阶段之后
+    用已确定的最近交易日二次探测 —— 那一步依赖 last_trade_date，放在这里
+    会给所有探测串上依赖，得不偿失。
+    """
+    try:
+        count, _ = ths.fetch_limit_up_pool()
+        logger.info(f"[health] 同花顺涨停池 (data.10jqka) OK, 涨停数={count}")
+        return True, {}
+    except ValueError as ve:
+        logger.info(f"[health] 同花顺涨停池今日数据为空 (接口可达): {ve}")
+        return False, {'retry_with_date': True}
+
+
+def _probe_ths_concept():
+    """同花顺概念/行业 (d.10jqka.com.cn)。"""
+    ranking = ths.fetch_industry_ranking()
+    logger.info(f"[health] 同花顺概念/行业 (d.10jqka) OK, "
+                f"行业数={len(ranking) if ranking else 0}")
+    return True, {}
+
+
+def _probe_ths_rank():
+    """同花顺人气排名 (eq.10jqka.com.cn) — 用上证指数代码做轻量连通性探测。"""
+    from datetime import date as _d, timedelta as _td
+    _today = _d.today().strftime('%Y-%m-%d')
+    _yesterday = (_d.today() - _td(days=1)).strftime('%Y-%m-%d')
+    ths.fetch_stock_rank('000001', _today, _yesterday)
+    logger.info("[health] 同花顺人气排名 (eq.10jqka) OK")
+    return True, {}
+
+
+def _probe_em_pool(today_str):
+    """东方财富涨停池 (push2ex) — 独立于 push2his。
+
+    只探连通性，所以直接用今天的日期即可 (原来等 push2his 拿 last_trade_date
+    才发请求，白白把两个独立探测串了起来)。
+    """
+    url = (f'https://push2ex.eastmoney.com/getTopicZTPool'
+           f'?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc'
+           f'&date={today_str.replace("-", "")}')
+    r = session.get(url, timeout=TIMEOUT)
+    resp = r.json()
+    if resp.get('rc') is not None:
+        pool = (resp.get('data') or {}).get('pool', [])
+        logger.info(f"[health] 东方财富涨停池 (push2ex) OK, "
+                    f"rc={resp.get('rc')}, pool={len(pool)}只")
+        return True, {}
+    logger.warning(f"[health] 东方财富涨停池 (push2ex) 返回异常: {resp}")
+    return False, {}
+
+
+def _probe_em_market():
+    """东方财富涨跌家数 (push2) — 独立于 push2his。"""
+    url = ('https://push2.eastmoney.com/api/qt/clist/get'
+           '?pn=1&pz=1&po=1&np=1&fltt=2&invt=2&fid=f3'
+           '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f3')
+    r = session.get(url, timeout=TIMEOUT)
+    data = r.json()
+    if data.get('data') and data['data'].get('total', 0) > 0:
+        logger.info(f"[health] 东方财富行情 (push2) OK, total={data['data']['total']}")
+        return True, {}
+    # 非交易时段返回空不代表网络不通，标记为可达
+    logger.info("[health] 东方财富行情(push2): 接口返回空数据")
+    return True, {}
+
+
 def check_datasource_health():
     """检查关键数据源的可达性，返回 {source: bool} 和统一的 is_trading_day 判断。
 
-    检测逻辑：
-      1. 东方财富 (上证指数日K) — 必须可达，同时用于判断交易日
-      2. 腾讯 (上证指数日K) — K线数据核心来源
-      3. 同花顺 (涨停池) — 情绪数据主源，不可达时降级到 EM
+    8 个探测互相独立，并发执行 —— 串行时总耗时是各源延迟之和 (实测 ~38s，
+    占整轮扫描的一半)，并发后等于最慢的那一个 (~11s)。
 
     Returns:
-        (health_dict, is_trading_day, last_trade_date)
+        (health_dict, is_trading_day, last_trade_date, warnings)
     """
     from datetime import date
     today_str = date.today().strftime('%Y-%m-%d')
@@ -63,56 +174,51 @@ def check_datasource_health():
     is_trading = False
     last_trade_date = ''
 
-    # 0. 同花顺K线 (d.10jqka.com.cn) — K线主源
-    try:
-        ths_kl_test = ths.fetch_monthly_kline('sh', '000001')
-        if ths_kl_test and ths_kl_test.get('month_count', 0) > 0:
-            health['ths_kline'] = True
-            logger.info(f"[health] 同花顺K线 (d.10jqka) OK, 上证月K={ths_kl_test['month_count']}条")
-        else:
-            logger.warning("[health] 同花顺K线 (d.10jqka) 返回空数据")
-    except Exception as e:
-        logger.warning(f"[health] 同花顺K线 (d.10jqka) 不可达: {classify_error(e)}")
+    probes = {
+        'ths_kline':   _probe_ths_kline,
+        'em_kline':    lambda: _probe_em_kline(today_str),
+        'tencent':     _probe_tencent,
+        'ths_pool':    _probe_ths_pool,
+        'ths_concept': _probe_ths_concept,
+        'ths_rank':    _probe_ths_rank,
+        'em_pool':     lambda: _probe_em_pool(today_str),
+        'em_market':   _probe_em_market,
+    }
 
-    # 1. 东方财富 — 同时判断交易日
-    try:
-        url = ("https://push2his.eastmoney.com/api/qt/stock/kline/get"
-               "?secid=1.000001&fields1=f1&fields2=f51&klt=101&fqt=0"
-               "&end=20991231&lmt=1")
-        r = session.get(url, timeout=TIMEOUT)
-        last_trade_date = r.json()["data"]["klines"][-1].split(",")[0]
-        is_trading = (last_trade_date == today_str)
-        health['em_kline'] = True
-        logger.info(f"[health] 东方财富K线 (push2his) OK, 最近交易日={last_trade_date}, "
-                     f"今日{'是' if is_trading else '非'}交易日")
-    except (RequestsConnectionError, ConnectionError, OSError) as e:
-        logger.warning(f"[health] 东方财富K线 (push2his) 不可达: {classify_error(e)}")
-    except Exception as e:
-        logger.warning(f"[health] 东方财富K线 (push2his) 异常: {classify_error(e)}")
+    _LABELS = {
+        'ths_kline': '同花顺K线 (d.10jqka)', 'em_kline': '东方财富K线 (push2his)',
+        'tencent': '腾讯', 'ths_pool': '同花顺涨停池 (data.10jqka)',
+        'ths_concept': '同花顺概念/行业 (d.10jqka)', 'ths_rank': '同花顺人气排名 (eq.10jqka)',
+        'em_pool': '东方财富涨停池 (push2ex)', 'em_market': '东方财富行情 (push2)',
+    }
 
-    # 2. 腾讯 — 快速拉取上证指数日K验证
-    try:
-        ref = tencent.fetch_daily_kline('sh', '000001', days=1)
-        if ref and len(ref) > 0:
-            health['tencent'] = True
-            tx_last_date = ref[-1][0]
-            if not last_trade_date:
-                last_trade_date = tx_last_date
-            logger.info(f"[health] 腾讯 OK, 最近K线日期={tx_last_date}")
-        else:
-            logger.warning("[health] 腾讯返回空数据")
-    except Exception as e:
-        logger.warning(f"[health] 腾讯不可达: {classify_error(e)}")
+    extras = {}
+    with bounded_pool(len(probes)) as executor:
+        futures = {executor.submit(fn): key for key, fn in probes.items()}
+        try:
+            for f in as_completed(futures, timeout=HEALTH_PROBE_TIMEOUT):
+                key = futures[f]
+                try:
+                    ok, extra = f.result()
+                    health[key] = ok
+                    extras[key] = extra
+                except Exception as e:
+                    logger.warning(f"[health] {_LABELS[key]} 不可达: {classify_error(e)}")
+        except TimeoutError:
+            pending = [_LABELS[futures[f]] for f in futures if not f.done()]
+            logger.warning(f"[health] 探测超时({HEALTH_PROBE_TIMEOUT}s)，"
+                           f"按不可达处理: {', '.join(pending)}")
 
-    # 3. 同花顺涨停池 (data.10jqka.com.cn)
-    #    非交易日/盘前今日数据为空不代表不可达，用最近交易日探测
-    try:
-        count, _ = ths.fetch_limit_up_pool()
-        health['ths_pool'] = True
-        logger.info(f"[health] 同花顺涨停池 (data.10jqka) OK, 涨停数={count}")
-    except ValueError as ve:
-        # 网络通但数据为空 — 尝试历史日期探测
-        logger.info(f"[health] 同花顺涨停池今日数据为空 (接口可达): {ve}")
+    # 汇总并发阶段产出的派生信息
+    em_extra = extras.get('em_kline') or {}
+    if em_extra.get('last_trade_date'):
+        last_trade_date = em_extra['last_trade_date']
+        is_trading = em_extra.get('is_trading', False)
+    if not last_trade_date:
+        last_trade_date = (extras.get('tencent') or {}).get('tencent_last_date', '')
+
+    # 涨停池今日无数据 — 现在 last_trade_date 已知，用最近交易日二次探测
+    if (extras.get('ths_pool') or {}).get('retry_with_date'):
         probe_date = last_trade_date.replace('-', '') if last_trade_date else ''
         if probe_date:
             try:
@@ -127,62 +233,6 @@ def check_datasource_health():
                 logger.warning(f"[health] 同花顺涨停池历史探测失败: {classify_error(e2)}")
         else:
             logger.warning("[health] 同花顺涨停池数据为空且无历史日期可探测")
-    except Exception as e:
-        # 网络不通 (ConnectionError, Timeout 等)
-        logger.warning(f"[health] 同花顺涨停池 (data.10jqka) 不可达: {classify_error(e)}")
-
-    # 3b. 同花顺概念/行业 (d.10jqka.com.cn)
-    try:
-        ranking = ths.fetch_industry_ranking()
-        health['ths_concept'] = True
-        logger.info(f"[health] 同花顺概念/行业 (d.10jqka) OK, 行业数={len(ranking) if ranking else 0}")
-    except Exception as e:
-        logger.warning(f"[health] 同花顺概念/行业 (d.10jqka) 不可达: {classify_error(e)}")
-
-    # 3c. 同花顺人气排名 (eq.10jqka.com.cn) — 轻量探测
-    try:
-        from datetime import date as _d
-        _today = _d.today().strftime('%Y-%m-%d')
-        _yesterday = (_d.today() - __import__('datetime').timedelta(days=1)).strftime('%Y-%m-%d')
-        # 用上证指数代码做轻量探测，只检查网络连通性
-        ths.fetch_stock_rank('000001', _today, _yesterday)
-        health['ths_rank'] = True
-        logger.info("[health] 同花顺人气排名 (eq.10jqka) OK")
-    except Exception as e:
-        logger.warning(f"[health] 同花顺人气排名 (eq.10jqka) 不可达: {classify_error(e)}")
-
-    # 4. 东方财富涨停池 (push2ex) — 独立于 push2his
-    try:
-        probe_pool_date = (last_trade_date or today_str).replace('-', '')
-        url = (f'https://push2ex.eastmoney.com/getTopicZTPool'
-               f'?ut=7eea3edcaed734bea9c3&dpt=wz.ztzt&Sessionl=&sort=fbt:asc&date={probe_pool_date}')
-        r = session.get(url, timeout=TIMEOUT)
-        resp = r.json()
-        if resp.get('rc') is not None:
-            health['em_pool'] = True
-            pool = (resp.get('data') or {}).get('pool', [])
-            logger.info(f"[health] 东方财富涨停池 (push2ex) OK, rc={resp.get('rc')}, pool={len(pool)}只")
-        else:
-            logger.warning(f"[health] 东方财富涨停池 (push2ex) 返回异常: {resp}")
-    except Exception as e:
-        logger.warning(f"[health] 东方财富涨停池 (push2ex) 不可达: {classify_error(e)}")
-
-    # 5. 东方财富涨跌家数 (push2) — 独立于 push2his
-    try:
-        url = ('https://push2.eastmoney.com/api/qt/clist/get'
-               '?pn=1&pz=1&po=1&np=1&fltt=2&invt=2&fid=f3'
-               '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f3')
-        r = session.get(url, timeout=TIMEOUT)
-        data = r.json()
-        if data.get('data') and data['data'].get('total', 0) > 0:
-            health['em_market'] = True
-            logger.info(f"[health] 东方财富行情 (push2) OK, total={data['data']['total']}")
-        else:
-            logger.info("[health] 东方财富行情(push2): 接口返回空数据")
-            # 非交易时段返回空不代表网络不通，标记为可达
-            health['em_market'] = True
-    except Exception as e:
-        logger.warning(f"[health] 东方财富行情 (push2) 不可达: {classify_error(e)}")
 
     # 周末快速判断 (EM K线不可达时的后备)
     if not health['em_kline']:

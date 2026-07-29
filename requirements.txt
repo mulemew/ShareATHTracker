@@ -3,7 +3,8 @@ requests>=2.28
 pandas>=1.5
 fastapi>=0.110
 uvicorn[standard]>=0.29
-apscheduler>=3.10
+# apscheduler 已移除: 扫描改为自循环 (app.py _scan_loop)，
+# 固定间隔触发会把 77s 的一轮量化成 120s 周期
 beautifulsoup4>=4.12
 # mini-racer 是 py_mini_racer 的现行发布名，提供同名模块。
 # 不要同时装 py_mini_racer —— 两者装到同一个包目录会互相覆盖，

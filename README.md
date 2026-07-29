@@ -26,7 +26,7 @@ pinned: false
 
 ```
 AShareATHTracker/
-├── app.py                    # FastAPI 入口 + APScheduler + 扫描子进程监管
+├── app.py                    # FastAPI 入口 + 扫描循环 + 子进程监管
 ├── scan_once.py              # 单轮扫描入口 (独立子进程，可被硬超时 kill)
 ├── fetch_data.py             # 主流水线：筛选 → 指标计算 → 数据富化
 ├── generate_report.py        # 将 JSON 数据注入 HTML 模板生成报告
@@ -47,7 +47,7 @@ AShareATHTracker/
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│  app.py — FastAPI + APScheduler (60s 周期) · 只做监管     │
+│  app.py — FastAPI + 扫描自循环 · 只做监管                 │
 │    GET /           → 直接返回报告 HTML (按 mtime 缓存)    │
 │    GET /api/status → 运行状态 JSON                       │
 │    GET /healthz    → 报告陈旧则返回 503                  │
@@ -95,6 +95,15 @@ APScheduler 的 `max_instances=1` 于是把之后每次触发都跳过，报告�
 | 子进程硬超时 | `app.py` `_run_scan_subprocess` | 温和终止 → 强杀整个进程组 |
 | 线程池不等待卡死 worker | `aggregator.bounded_pool` | `shutdown(wait=False, cancel_futures=True)`，让 `BATCH_TIMEOUT` 真正成为上限 |
 | 退出跳过线程 join | `scan_once._exit` | `os._exit` 绕过对已放弃线程的等待 |
+
+**扫描节奏不用固定间隔触发。** 固定间隔有个隐蔽的量化损失：只要单轮耗时
+超过间隔一点点，下一轮就得等到再下一个整点，实际周期被向上取整
+（实测单轮 77s / 间隔 60s → 实际周期 120s，白扔 43 秒）。
+改成"跑完歇 5 秒再跑"后周期就是耗时 + 5s。
+
+顺带也消除了 `maximum number of running instances reached (1)` 这条日志 ——
+它在"扫描比间隔慢"和"扫描彻底挂死"两种情况下长得一模一样，极易误判。
+现在判断只看 `/api/status` 的 `report_age_sec` 有没有在推进。
 
 所有 JSON 与报告 HTML 均为**原子写**（临时文件 + `os.replace`），
 扫描进程被杀不会留下损坏的缓存，Web 进程也不会读到写了一半的报告。
@@ -205,9 +214,16 @@ BATCH_TIMEOUT['mini']   = 10s   # 行业排名
 # 情绪历史回补预算 (fetch_data.py)
 BACKFILL_BUDGET_SECONDS = 90    # 超时即停，剩余日期下轮继续
 
+# 数据源健康探测 (aggregator.py) — 8 个探测并发，取最慢者
+HEALTH_PROBE_TIMEOUT = 20s
+
 # 单轮扫描硬超时 (app.py)
 SCAN_TIMEOUT_WARM = 420s        # 常规轮次
 SCAN_TIMEOUT_COLD = 1500s       # 冷启动 (要重建全市场月K缓存)
+
+# 扫描节奏 (app.py) — 跑完歇 5s 再跑，不是固定间隔触发
+SCAN_MIN_GAP_SECONDS = 5        # 周期 = 单轮耗时 + 5s
+IDLE_POLL_SECONDS    = 60       # 非交易时段的空转检查间隔
 
 # HTTP 层自动重试
 urllib3.Retry(total=2, backoff_factor=0.3, status_forcelist=[502, 503, 504])
@@ -256,7 +272,7 @@ python app.py               # 启动服务 + 定时任务
 | easyquotation | A 股代码列表 & 实时行情 |
 | requests | HTTP 客户端 (共享连接池) |
 | fastapi + uvicorn | Web 服务 |
-| apscheduler | 后台定时任务 |
+
 
 ## 免责声明
 

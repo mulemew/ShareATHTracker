@@ -17,16 +17,14 @@ import logging
 import os
 import sys
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-log = logging.getLogger("scan_once")
-
 _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
+
+import log_config
+
+log_config.configure()
+log = logging.getLogger("scan_once")
 
 RESULT_FILE = os.path.join(_DIR, "new_high_stocks.json")
 

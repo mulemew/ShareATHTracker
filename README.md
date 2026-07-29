@@ -264,6 +264,26 @@ python app.py               # 启动服务 + 定时任务
 | `R2_SECRET_KEY` | R2 Secret Key |
 | `R2_BUCKET` | R2 Bucket 名称 |
 | `KEEP_ALIVE_URL` | Hugging Face Spaces 保活 URL |
+| `LOG_LEVEL` | 日志级别，默认 `INFO`；设 `DEBUG` 输出全部过程日志 |
+| `VERBOSE_SCAN` | 设 `1` 打开逐步骤 INFO 日志（默认只留每轮 2 行摘要） |
+| `ACCESS_LOG` | 设 `1` 打开 `/api/status`、`/healthz` 的访问日志（默认过滤） |
+
+### 日志量
+
+盘中每轮约 55 秒、一天 ~370 轮。默认全 INFO 时单轮 ~60 行、一天 2 万多行，
+加上前端每几秒轮询 `/api/status` 的访问日志，容器日志只涨不降 ——
+HF Spaces 上没法配 docker 的 log rotation，只能从源头减量。
+
+默认每轮只留两行：
+
+```
+2026-07-29 11:28:54 [INFO] 扫描完成 | 新高 3 只 | 涨停 58 跌停 21 炸板 21.6% | 周期 回暖 | 数据源 8/8
+2026-07-29 11:28:54 [INFO] 最近更新: 2026-07-29 11:28:54 CST  (耗时 50.1s)
+```
+
+所有 WARNING / ERROR 一律保留，非交易时段的"跳过扫描"只在状态切换时打一次
+（原来每 60 秒一条，一夜上千行）。排查问题时设 `VERBOSE_SCAN=1` 即可恢复全部
+过程日志，不需要改代码重新构建镜像。
 
 ## 依赖
 

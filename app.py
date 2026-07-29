@@ -68,11 +68,9 @@ if BASE_DIR not in sys.path:
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
+import log_config
+
+log_config.configure()
 log = logging.getLogger("app")
 
 # ---------------------------------------------------------------------------
@@ -232,7 +230,7 @@ def deploy_to_r2():
     """Upload index.html to Cloudflare R2 bucket.
     Non-blocking — errors are logged but do not affect the scan pipeline."""
     if not R2_ENDPOINT or not R2_ACCESS_KEY or not R2_SECRET_KEY:
-        log.info("R2 deploy skipped: credentials not configured")
+        log.debug("R2 deploy skipped: credentials not configured")
         return
     if not os.path.exists(INDEX_FILE):
         log.warning("R2 deploy skipped: index.html not found")
@@ -340,7 +338,7 @@ def run_scan() -> str:
     started = _time.monotonic()
 
     try:
-        log.info(f"开始扫描 ... (子进程, 超时 {timeout}s{', 冷启动' if is_cold else ''})")
+        log.debug(f"开始扫描 ... (子进程, 超时 {timeout}s{', 冷启动' if is_cold else ''})")
         code, timed_out = _run_scan_subprocess(timeout)
         duration = _time.monotonic() - started
 
@@ -405,20 +403,35 @@ def run_scan() -> str:
 _stop_event = threading.Event()
 
 
+_last_skip_reason = None
+
+
 def _should_scan_now() -> bool:
-    """首扫未完成时无条件跑；之后只在交易时段跑。"""
+    """首扫未完成时无条件跑；之后只在交易时段跑。
+
+    跳过原因只在**状态变化时**打一行 —— 非交易时段每 60 秒轮询一次，
+    每次都打的话一夜就是上千行纯噪音。
+    """
+    global _last_skip_reason
     with _lock:
         initial_done = _state["initial_scan_done"]
+
+    reason = None
     if not initial_done:
-        log.info("首次扫描尚未完成，继续执行")
-        return True
-    if not _is_trading_day():
-        log.info("非交易日，跳过扫描")
-        return False
-    if not _is_trading_window():
-        log.info("非交易时段，跳过扫描")
-        return False
-    return True
+        pass
+    elif not _is_trading_day():
+        reason = "非交易日"
+    elif not _is_trading_window():
+        reason = "非交易时段"
+
+    if reason != _last_skip_reason:
+        if reason:
+            log.info(f"{reason}，暂停扫描 (恢复交易时段后自动继续)")
+        elif _last_skip_reason:
+            log.info("进入交易时段，恢复扫描")
+        _last_skip_reason = reason
+
+    return reason is None
 
 
 def _scan_loop():

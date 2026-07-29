@@ -23,15 +23,16 @@ import logging
 
 # 确保 logging 在模块导入前配置 (standalone 运行时需要)
 if not logging.root.handlers:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
+    import log_config
+    log_config.configure()
 
 from datasources import aggregator
 
 logger = logging.getLogger('fetch_data')
+
+# 单行摘要走独立 logger —— 非 verbose 模式下 'fetch_data' 会被压到 WARNING，
+# 但每轮的结论必须始终可见 (见 log_config.py)
+summary = logging.getLogger('scan')
 
 # --- Config ---
 _DIR = os.path.dirname(os.path.abspath(__file__))
@@ -47,6 +48,24 @@ _initialized = False          # 情绪回补仅首次成功后置 True
 _last_health = None           # 最近一次健康检查结果 (dict)
 _last_is_trading_day = None   # 最近一次交易日判断 (bool)
 _last_trade_date = ''         # 最近交易日日期 (YYYY-MM-DD)
+
+
+def _log_summary(new_high_count, sentiment=None, note=''):
+    """每轮扫描的单行结论。非 verbose 模式下这是唯一一行 INFO。"""
+    parts = [f"新高 {new_high_count} 只"]
+    if sentiment:
+        parts.append(f"涨停 {sentiment.get('limit_up', 0)} "
+                     f"跌停 {sentiment.get('limit_down', 0)} "
+                     f"炸板 {sentiment.get('broken_rate', 0)}%")
+        phase = sentiment.get('display_phase') or sentiment.get('cycle_phase')
+        if phase:
+            parts.append(f"周期 {phase}")
+    if _last_health:
+        ok = sum(1 for v in _last_health.values() if v)
+        parts.append(f"数据源 {ok}/{len(_last_health)}")
+    if note:
+        parts.append(note)
+    summary.info("扫描完成 | " + " | ".join(parts))
 
 
 def _write_json_atomic(path, data, **dump_kwargs):
@@ -1113,6 +1132,7 @@ def main():
 
     if not aggregator.can_run_scan():
         logger.error("核心数据源均不可达，跳过本轮扫描")
+        summary.warning("扫描跳过 | 核心数据源均不可达")
         return 'skipped'
 
     in_trading_hours = _is_in_trading_hours()
@@ -1212,6 +1232,7 @@ def main():
     if not new_highs:
         logger.info("No stocks found hitting all-time highs today.")
         _write_json_atomic(RESULT_FILE, [])
+        _log_summary(0, sentiment)
         return 'empty'
 
     # Step 4: Set defaults & supplement daily klines for stocks missing from verify cache
@@ -1369,6 +1390,7 @@ def main():
         output.append(row)
     _write_json_atomic(RESULT_FILE, output, indent=2)
     logger.info(f"Results saved to {RESULT_FILE}")
+    _log_summary(len(new_highs), sentiment)
     return 'ok'
 
 

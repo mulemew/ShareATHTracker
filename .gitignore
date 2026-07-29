@@ -18,3 +18,6 @@ industry_chg.json
 
 # HTTP TTL 缓存 (运行时生成)
 .http_cache/
+
+# 本地环境变量 (可能含密钥)
+.env

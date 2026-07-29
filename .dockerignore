@@ -16,3 +16,5 @@ index.html
 baseline_backup/
 mock_data.py
 .http_cache/
+.env
+.env.example

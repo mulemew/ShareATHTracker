@@ -15,3 +15,6 @@ baseline_backup/
 mock_data.py
 industry_chg.json
 .xq_rank_cache.json
+
+# HTTP TTL 缓存 (运行时生成)
+.http_cache/

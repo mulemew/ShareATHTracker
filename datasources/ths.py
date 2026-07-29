@@ -23,6 +23,10 @@ import os
 import re
 
 from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, retry, BATCH_TIMEOUT, classify_error
+from datasources.cache import cached
+
+# 个股概念标签缓存时长 —— 见 fetch_stock_concepts 的说明，取短是有意的
+CONCEPTS_TTL = 90
 
 # --- Headers ---
 THS_HEADERS = {
@@ -342,9 +346,15 @@ _init_blacklists()
 # --- Stock concepts/industry ---
 
 @retry(retries=2, delay=0.3, default=(None, None, [], {}, []))
+@cached(CONCEPTS_TTL, namespace='ths_stock_concepts')
 def fetch_stock_concepts(code):
     """Fetch industry & concept tags from THS for a single stock code.
     Returns (industry, concept_str, concept_codes, concept_chg_map, industry_codes).
+
+    TTL 刻意取短: 概念/行业标签本身几个月才变一次，但返回值里的
+    concept_chg_map 是**板块实时涨跌幅**，会喂给 assign_driving_concept 的
+    方向打分，缓存久了驱动题材判断就失真了。90s 相对于 ~50s 的单轮耗时
+    只多一轮的陈旧度，但在百只新高的日子里能把对 d.10jqka 的请求量减半。
     """
     url = f'https://d.10jqka.com.cn/v2/stockblock/hs_{code}/last.js'
     r = session.get(url, timeout=TIMEOUT, headers=THS_HEADERS)

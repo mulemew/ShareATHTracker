@@ -970,9 +970,9 @@ def ensure_sentiment_history():
         # 通过上证指数日K线获取真实交易日历，避免对非交易日发无效请求
         trading_dates = set()
         try:
-            ref_klines = aggregator.fetch_daily_kline('sh', '000001', days=45)
-            if ref_klines:
-                trading_dates = {k[0] for k in ref_klines}  # k[0] = 'YYYY-MM-DD'
+            calendar_dates = aggregator.fetch_trading_calendar(days=45)
+            if calendar_dates:
+                trading_dates = set(calendar_dates)
                 logger.info(f"[backfill] 获取交易日历: {len(trading_dates)} 个交易日")
         except Exception as e:
             logger.warning(f"[backfill] 无法获取交易日历，回退到工作日模式: {e}")

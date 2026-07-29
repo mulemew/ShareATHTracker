@@ -58,6 +58,8 @@ def classify_error(e):
         ConnectionError as ReqConnErr, Timeout, ReadTimeout, ConnectTimeout
     )
 
+    if type(e).__name__ == 'SourceBackoff':
+        return f"反爬退避中({e})"
     if isinstance(e, ConnectTimeout):
         return "连接超时(服务器不可达)"
     if isinstance(e, (ReadTimeout, Timeout)):
@@ -111,10 +113,43 @@ def classify_http_status(status_code):
 # =====================================================================
 #  Config
 # =====================================================================
+import os
+
 MAX_WORKERS = 30
 POOL_SIZE = 100
 TIMEOUT = 8        # 普通 API 请求
 TIMEOUT_LONG = 15  # 数据量较大的 API 请求 (板块排名、热度等)
+
+# 默认请求头。原先什么都不设 —— 也就是所有请求都带着 requests 默认的
+# "python-requests/2.x" 出去，这是最容易被 WAF 一眼识别拦下的指纹，
+# 比请求频率危险得多 (同花顺部分接口已经需要跑 JS 生成 v cookie 才能过)。
+# Session 级请求头会被各模块传入的 headers 按 key 覆盖，不影响现有逻辑。
+DEFAULT_HEADERS = {
+    'User-Agent': ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                   'AppleWebKit/537.36 (KHTML, like Gecko) '
+                   'Chrome/126.0.0.0 Safari/537.36'),
+    'Accept': '*/*',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    'Connection': 'keep-alive',
+}
+
+# 每域名每秒请求数上限。原来是 50 —— 对这些接口高得离谱，
+# 等于没有限速。实际批量并发也就 10-30 线程，8/s 足够且安全得多。
+RATE_PER_SECOND = float(os.environ.get('RATE_PER_SECOND', '8'))
+
+# 被判定为反爬拦截 (403/429/418) 后的退避。原来固定 5 秒就继续打 ——
+# 这正是把"软限流"熬成"硬封禁"的标准做法。改为指数退避，
+# 且退避期内直接快速失败 (不阻塞线程)，让 @datasource 立刻降级到备用源。
+BAN_BACKOFF_BASE = 15.0
+BAN_BACKOFF_MAX = 600.0
+
+
+class SourceBackoff(Exception):
+    """该域名正处于反爬退避期 —— 立即失败以便上层降级到备用数据源。
+
+    刻意不去 sleep 等待: 退避可能长达数分钟，睡在这里会占死一个 worker，
+    而 @datasource 本来就有备用源可用。
+    """
 
 # 批量任务超时 (秒) — ThreadPoolExecutor as_completed / future.result
 # 单次 HTTP 超时 8s，重试 2 次最坏 ~25s/请求；10-30 线程并发下:
@@ -127,6 +162,89 @@ BATCH_TIMEOUT = {
     'small':  12,    # 概念、公告、日K预取
     'mini':   10,    # 行业排名 ~84只
 }
+
+
+# =====================================================================
+#  代理池 — 默认完全不启用
+# =====================================================================
+class _ProxyPool:
+    """轮换代理池，失效代理自动摘除一段时间。
+
+    不配置 PROXY_POOL 时 from_env() 返回 None，整条代理逻辑不参与请求路径，
+    行为与没有这个功能时完全一致。
+
+    环境变量:
+        PROXY_POOL          逗号分隔的代理地址，如
+                            http://user:pass@1.2.3.4:8080,socks5://5.6.7.8:1080
+                            留空 = 不启用 (默认)
+        PROXY_DOMAINS       只对这些域名走代理 (逗号分隔子串匹配)。
+                            留空 = 所有请求都走代理
+        PROXY_COOLDOWN      代理失败后的摘除时长，秒 (默认 120)
+    """
+
+    def __init__(self, proxies, only_domains=None, cooldown=120.0):
+        self._proxies = list(proxies)
+        self._only_domains = [d.strip() for d in (only_domains or []) if d.strip()]
+        self._cooldown = cooldown
+        self._cursor = 0
+        self._disabled_until = {}   # proxy -> timestamp
+        self._lock = threading.Lock()
+
+    @classmethod
+    def from_env(cls):
+        raw = os.environ.get('PROXY_POOL', '').strip()
+        if not raw:
+            return None
+        proxies = [p.strip() for p in raw.split(',') if p.strip()]
+        if not proxies:
+            return None
+        only = os.environ.get('PROXY_DOMAINS', '').strip()
+        cooldown = float(os.environ.get('PROXY_COOLDOWN', '120'))
+        pool = cls(proxies, only.split(',') if only else None, cooldown)
+        logger.info(f"[proxy] 代理池已启用: {len(proxies)} 个代理"
+                    f"{f', 仅限域名 {only}' if only else ''}")
+        return pool
+
+    def _applies_to(self, domain):
+        if not self._only_domains:
+            return True
+        return any(d in domain for d in self._only_domains)
+
+    def acquire(self, domain):
+        """取一个可用代理；无可用代理时返回 None (直连)。"""
+        if not self._applies_to(domain):
+            return None
+        now = time.monotonic()
+        with self._lock:
+            for _ in range(len(self._proxies)):
+                proxy = self._proxies[self._cursor % len(self._proxies)]
+                self._cursor += 1
+                until = self._disabled_until.get(proxy)
+                if until is None or now >= until:
+                    self._disabled_until.pop(proxy, None)
+                    return proxy
+        logger.warning("[proxy] 所有代理均在冷却中，本次请求直连")
+        return None
+
+    def report_failure(self, proxy):
+        with self._lock:
+            self._disabled_until[proxy] = time.monotonic() + self._cooldown
+        logger.warning(f"[proxy] 代理失败，冷却 {self._cooldown:.0f}s: "
+                       f"{_mask_proxy(proxy)}")
+
+
+def _mask_proxy(url):
+    """打日志时隐去代理里的账号密码。"""
+    try:
+        parsed = urlparse(url)
+        if parsed.password:
+            netloc = f"{parsed.username}:***@{parsed.hostname}"
+            if parsed.port:
+                netloc += f":{parsed.port}"
+            return f"{parsed.scheme}://{netloc}"
+    except Exception:
+        pass
+    return url
 
 
 # =====================================================================
@@ -143,7 +261,7 @@ class SmartSession:
       5. 默认超时
     """
 
-    def __init__(self, default_timeout=TIMEOUT, rate_per_second=50,
+    def __init__(self, default_timeout=TIMEOUT, rate_per_second=RATE_PER_SECOND,
                  proxies=None):
         # Transport retry
         retry_policy = Retry(
@@ -161,9 +279,11 @@ class SmartSession:
         self._session = requests.Session()
         self._session.mount("https://", adapter)
         self._session.mount("http://", adapter)
+        self._session.headers.update(DEFAULT_HEADERS)
 
         self._default_timeout = default_timeout
         self._proxies = proxies
+        self._proxy_pool = _ProxyPool.from_env()
 
         # Per-domain rate limiting (token bucket)
         self._rate_per_second = rate_per_second
@@ -172,6 +292,7 @@ class SmartSession:
 
         # Per-domain backoff (when ban detected)
         self._backoff = {}          # domain -> backoff_until (timestamp)
+        self._ban_strikes = {}      # domain -> 连续被拦次数 (用于指数退避)
 
     # --- Public API (drop-in replacement for requests.Session) ---
 
@@ -194,33 +315,48 @@ class SmartSession:
 
     def _request(self, method, url, **kwargs):
         domain = urlparse(url).hostname or ''
+        self._check_backoff(domain)
         self._wait_rate_limit(domain)
         kwargs.setdefault('timeout', self._default_timeout)
+
+        proxy = None
         if self._proxies:
             kwargs.setdefault('proxies', self._proxies)
+        elif self._proxy_pool:
+            proxy = self._proxy_pool.acquire(domain)
+            if proxy:
+                kwargs.setdefault('proxies', {'http': proxy, 'https': proxy})
 
-        resp = self._session.request(method, url, **kwargs)
-        self._check_ban(resp, domain)
+        try:
+            resp = self._session.request(method, url, **kwargs)
+        except Exception:
+            if proxy:
+                self._proxy_pool.report_failure(proxy)
+            raise
+
+        self._check_ban(resp, domain, proxy)
         return resp
+
+    def _check_backoff(self, domain):
+        """处于反爬退避期时立即抛错，而不是睡在这里等。
+
+        睡等会占死一个 worker 长达数分钟，而 @datasource 本来就能降级到
+        备用源 —— 快速失败才能让降级真正生效。
+        """
+        with self._bucket_lock:
+            until = self._backoff.get(domain)
+            if until is None:
+                return
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                del self._backoff[domain]
+                return
+        raise SourceBackoff(f"{domain} 处于反爬退避期，剩余 {remaining:.0f}s")
 
     def _wait_rate_limit(self, domain):
         """令牌桶限速: 每域名每秒 rate_per_second 个请求。"""
         with self._bucket_lock:
             now = time.monotonic()
-
-            # Check backoff first
-            if domain in self._backoff:
-                wait_until = self._backoff[domain]
-                if now < wait_until:
-                    sleep_time = wait_until - now
-                    # Release lock during sleep
-                    self._bucket_lock.release()
-                    try:
-                        time.sleep(sleep_time)
-                    finally:
-                        self._bucket_lock.acquire()
-                    now = time.monotonic()
-                del self._backoff[domain]
 
             if domain not in self._domain_buckets:
                 self._domain_buckets[domain] = [self._rate_per_second, now]
@@ -245,13 +381,28 @@ class SmartSession:
 
             self._domain_buckets[domain] = [tokens - 1.0, now]
 
-    def _check_ban(self, resp, domain):
-        """检测疑似 IP 封禁，自动降速。"""
+    def _check_ban(self, resp, domain, proxy=None):
+        """检测疑似反爬拦截，指数退避。
+
+        连续被拦时退避时间翻倍 (15s → 30s → 60s ... 上限 600s)，
+        请求成功则清零。固定短退避会不断去戳一个已经在限流你的服务，
+        很容易把临时限流升级成长期封禁。
+        """
         if resp.status_code in (403, 429, 418):
             reason = classify_http_status(resp.status_code)
-            logger.warning(f"[session] {domain}: {reason}, 自动降速5s")
             with self._bucket_lock:
-                self._backoff[domain] = time.monotonic() + 5.0
+                strikes = self._ban_strikes.get(domain, 0) + 1
+                self._ban_strikes[domain] = strikes
+                delay = min(BAN_BACKOFF_BASE * (2 ** (strikes - 1)), BAN_BACKOFF_MAX)
+                self._backoff[domain] = time.monotonic() + delay
+            logger.warning(f"[session] {domain}: {reason} (第{strikes}次), "
+                           f"退避 {delay:.0f}s，期间降级到备用源")
+            if proxy and self._proxy_pool:
+                self._proxy_pool.report_failure(proxy)
+        elif resp.status_code < 400:
+            with self._bucket_lock:
+                if domain in self._ban_strikes:
+                    del self._ban_strikes[domain]
 
 
 # Singleton — 所有数据源模块 import 此实例
@@ -277,6 +428,10 @@ def retry(retries=2, delay=0.3, backoff=2, default=None):
             for attempt in range(1 + retries):
                 try:
                     return fn(*args, **kwargs)
+                except SourceBackoff as e:
+                    # 退避期内重试毫无意义 —— 只会白等，还挡住降级路径
+                    logger.debug(f"[retry] {fn.__name__} 跳过重试: {e}")
+                    return default
                 except Exception as e:
                     err_type = classify_error(e)
                     if attempt < retries:

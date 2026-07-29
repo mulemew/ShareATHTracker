@@ -267,6 +267,46 @@ python app.py               # 启动服务 + 定时任务
 | `LOG_LEVEL` | 日志级别，默认 `INFO`；设 `DEBUG` 输出全部过程日志 |
 | `VERBOSE_SCAN` | 设 `1` 打开逐步骤 INFO 日志（默认只留每轮 2 行摘要） |
 | `ACCESS_LOG` | 设 `1` 打开 `/api/status`、`/healthz` 的访问日志（默认过滤） |
+| `CACHE_DIR` | TTL 缓存目录，默认 `<repo>/.http_cache` |
+| `DISABLE_CACHE` | 设 `1` 全局关闭 TTL 缓存（排查数据问题时用） |
+| `RATE_PER_SECOND` | 每域名每秒请求上限，默认 `8` |
+| `PROXY_POOL` | 逗号分隔的代理地址；**留空 = 不启用（默认）** |
+| `PROXY_DOMAINS` | 只对这些域名走代理（逗号分隔子串匹配）；留空 = 全部走代理 |
+| `PROXY_COOLDOWN` | 代理失败后的摘除时长，秒，默认 `120` |
+
+### 反爬与请求量
+
+从单一海外 IP 打这些接口，被限流/封禁是主要风险。四道措施：
+
+| 措施 | 位置 | 说明 |
+|------|------|------|
+| 默认 User-Agent | `DEFAULT_HEADERS` | 原先什么都不设 = 所有请求带着 `python-requests/2.x` 出去，这是最容易被 WAF 识别的指纹 |
+| 指数退避 | `SmartSession._check_ban` | 403/429/418 后 15s → 30s → … → 600s，成功即清零。原来固定 5s 就继续打，正是把软限流熬成硬封禁的做法 |
+| 退避期快速失败 | `SmartSession._check_backoff` | 退避期内立刻抛 `SourceBackoff` 而不是睡等，让 `@datasource` 立即降级到备用源，而不是占死一个 worker |
+| 每域名限速 | `RATE_PER_SECOND` | 从 50/s 降到 8/s |
+
+**TTL 缓存**（`datasources/cache.py`）削减重复请求。必须落盘 —— 每轮扫描都是新子进程，
+内存缓存跨轮命中率为零。
+
+| 数据 | TTL | 理由 |
+|------|-----|------|
+| 数据源连通性 | 180s | 8 个请求 + ~11s/轮，可达性不会每分钟变 |
+| 交易日历 | 6h | 一天只变一次 |
+| 人气排名 | 150s | 上游本身分钟级更新，这段占 ~17s |
+| 个股概念标签 | 90s | 标签几个月才变，但返回值里的板块涨跌幅是实时的，故意取短 |
+
+**以下数据一律不缓存**，缓存会直接让选股结果失真：实时行情（今日最高价是新高判定的左值）、
+当日涨跌停池、verify 阶段的日K/月K。
+
+### 代理池
+
+不配置 `PROXY_POOL` 时代理逻辑完全不参与请求路径，行为与没有该功能时一致。
+配置后按轮换取用，失败的代理自动摘除 `PROXY_COOLDOWN` 秒；日志中代理密码会脱敏。
+
+```bash
+PROXY_POOL=http://user:pass@1.2.3.4:8080,socks5://5.6.7.8:1080
+PROXY_DOMAINS=10jqka.com.cn,eastmoney.com   # 可选：只让这些域名走代理
+```
 
 ### 日志量
 

@@ -18,6 +18,14 @@ from datasources import (
     set_source_health, get_source_health, BATCH_TIMEOUT, classify_error,
 )
 from datasources import tencent, ths, eastmoney, easyquotation_ds, xueqiu, legu
+from datasources.cache import cached
+
+# --- 缓存 TTL ---
+# 只缓存"变化远慢于扫描周期"的数据。实时行情、当日涨跌停池、verify 阶段的
+# K线一律不缓存 —— 那些直接决定选股结果，缓存会让报告失真。
+HEALTH_TTL = 180      # 数据源连通性: 8 个请求 + ~11s/轮，可达性不会每分钟变
+CALENDAR_TTL = 6 * 3600   # 交易日历: 一天只变一次
+POPULARITY_TTL = 150  # 人气排名: 上游本身就是分钟级更新 (这段占 ~17s)
 
 
 @contextmanager
@@ -160,14 +168,32 @@ def _probe_em_market():
 def check_datasource_health():
     """检查关键数据源的可达性，返回 {source: bool} 和统一的 is_trading_day 判断。
 
-    8 个探测互相独立，并发执行 —— 串行时总耗时是各源延迟之和 (实测 ~38s，
-    占整轮扫描的一半)，并发后等于最慢的那一个 (~11s)。
+    结果带 HEALTH_TTL 缓存 —— 可达性不会每分钟变，但这 8 个探测在没缓存时
+    是每轮固定的 8 个请求 + ~11 秒。缓存键含日期，跨天自动失效。
+
+    set_source_health 的副作用必须每轮都执行 (命中缓存时也要)，
+    所以放在这一层而不是被缓存的那一层。
 
     Returns:
         (health_dict, is_trading_day, last_trade_date, warnings)
     """
     from datetime import date
     today_str = date.today().strftime('%Y-%m-%d')
+    health, is_trading, last_trade_date, warnings = _compute_datasource_health(today_str)
+
+    # 更新全局健康状态，供 @datasource 装饰器使用
+    set_source_health(health)
+    return health, is_trading, last_trade_date, warnings
+
+
+@cached(HEALTH_TTL, namespace='datasource_health')
+def _compute_datasource_health(today_str):
+    """实际执行 8 个探测。
+
+    8 个探测互相独立，并发执行 —— 串行时总耗时是各源延迟之和 (实测 ~38s，
+    占整轮扫描的一半)，并发后等于最慢的那一个 (~11s)。
+    """
+    from datetime import date
     health = {'ths_kline': False,
               'em_kline': False, 'em_pool': False, 'em_market': False,
               'tencent': False, 'ths_pool': False, 'ths_concept': False, 'ths_rank': False}
@@ -282,9 +308,6 @@ def check_datasource_health():
             if not determined:
                 is_trading = True
                 logger.warning("[health] EM+腾讯+新浪均不可达且非周末，保守假定交易日")
-
-    # 更新全局健康状态，供 @datasource 装饰器使用
-    set_source_health(health)
 
     # 生成面向业务层的降级摘要 (不暴露具体数据源名)
     warnings = []
@@ -421,8 +444,20 @@ def fetch_monthly_klines_batch(to_fetch):
 
 
 def fetch_daily_kline(prefix, code, days=60):
-    """获取单只股票日 K 线 (EM → Tencent)。"""
+    """获取单只股票日 K 线 (EM → Tencent)。
+
+    刻意不加缓存 —— verify 阶段靠它判定新高，必须是新鲜的。
+    """
     return _fetch_daily_kline(prefix, code, days)
+
+
+@cached(CALENDAR_TTL, namespace='trading_calendar')
+def fetch_trading_calendar(days=45):
+    """交易日历 (上证指数日K的日期集合)。一天只变一次，每轮重拉纯属浪费。"""
+    klines = _fetch_daily_kline('sh', '000001', days=days)
+    if not klines:
+        return None
+    return [k[0] for k in klines]
 
 
 def prefetch_daily_klines(stocks, days=250):
@@ -855,10 +890,20 @@ def fetch_enrichment_parallel(stocks, ann_days=14):
 # =====================================================================
 
 def fetch_popularity_batch(stocks):
-    """批量获取人气排名：东方财富逐只 + 同花顺逐只 + 雪球关注排行，三源并行。"""
+    """批量获取人气排名：东方财富逐只 + 同花顺逐只 + 雪球关注排行，三源并行。
+
+    先把股票集合归一化成有序元组再进缓存层 —— new_highs 的顺序在这一步
+    还没排序，直接拿它当缓存键会因顺序抖动而永远不命中。
+    """
+    pairs = tuple(sorted((s['prefix'], s['code']) for s in stocks))
+    return _fetch_popularity_batch_cached(pairs)
+
+
+@cached(POPULARITY_TTL, namespace='popularity_batch')
+def _fetch_popularity_batch_cached(pairs):
     logger.info("获取人气排名: EM + THS + 雪球")
-    codes = [s['code'] for s in stocks]
-    stock_pairs = [(s['prefix'], s['code']) for s in stocks]
+    codes = [c for _, c in pairs]
+    stock_pairs = list(pairs)
 
     with bounded_pool(3) as executor:
         f_ths = executor.submit(

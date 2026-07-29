@@ -9,13 +9,13 @@ fetch_data.py 只通过此模块访问数据，不直接调用任何具体数据
 多源 fallback 使用 @datasource 装饰器声明，无需手写 health check / try-except。
 """
 
-from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
-from contextlib import contextmanager
+from concurrent.futures import as_completed, TimeoutError
 from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from datasources import (
     MAX_WORKERS, logger, session, TIMEOUT, datasource,
     set_source_health, get_source_health, BATCH_TIMEOUT, classify_error,
+    bounded_pool,
 )
 from datasources import tencent, ths, eastmoney, easyquotation_ds, xueqiu, legu
 from datasources.cache import cached
@@ -26,26 +26,6 @@ from datasources.cache import cached
 HEALTH_TTL = 180      # 数据源连通性: 8 个请求 + ~11s/轮，可达性不会每分钟变
 CALENDAR_TTL = 6 * 3600   # 交易日历: 一天只变一次
 POPULARITY_TTL = 150  # 人气排名: 上游本身就是分钟级更新 (这段占 ~17s)
-
-
-@contextmanager
-def bounded_pool(max_workers):
-    """线程池，但退出时不等待卡住的 worker。
-
-    默认的 `with ThreadPoolExecutor(...)` 退出时会 shutdown(wait=True)，
-    一直等到所有 worker 结束 —— 这让 as_completed(timeout=...) 形同虚设:
-    超时后 f.cancel() 只能取消还没开始的任务，已经在跑的取消不掉，
-    于是一个挂死的请求就能把整条流水线拖住 (进而拖住整个调度器)。
-
-    改成不等待 + 取消排队任务后，BATCH_TIMEOUT 才真正是上限。
-    代价是可能泄漏几个卡住的线程 —— 扫描跑在一次性子进程里 (scan_once.py)，
-    进程退出时会连同它们一起回收。
-    """
-    executor = ThreadPoolExecutor(max_workers=max_workers)
-    try:
-        yield executor
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
 
 
 # =====================================================================

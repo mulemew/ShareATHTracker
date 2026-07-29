@@ -21,6 +21,8 @@ import logging
 import time
 import threading
 import functools
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from urllib.parse import urlparse
 
 import requests
@@ -150,6 +152,32 @@ class SourceBackoff(Exception):
     刻意不去 sleep 等待: 退避可能长达数分钟，睡在这里会占死一个 worker，
     而 @datasource 本来就有备用源可用。
     """
+
+
+# =====================================================================
+#  bounded_pool — 不等待卡死 worker 的线程池
+# =====================================================================
+@contextmanager
+def bounded_pool(max_workers):
+    """线程池，但退出时不等待卡住的 worker。
+
+    默认的 `with ThreadPoolExecutor(...)` 退出时会 shutdown(wait=True)，
+    一直等到所有 worker 结束 —— 这让 as_completed(timeout=...) 形同虚设:
+    超时后 f.cancel() 只能取消还没开始的任务，已经在跑的取消不掉，
+    于是一个挂死的请求就能把整条流水线拖住 (进而拖住整个调度器)。
+
+    改成不等待 + 取消排队任务后，BATCH_TIMEOUT 才真正是上限。
+    代价是可能泄漏几个卡住的线程 —— 扫描跑在一次性子进程里 (scan_once.py)，
+    进程退出时会连同它们一起回收。
+
+    放在基础设施层而不是 aggregator: 各数据源模块也要用，
+    而它们不能反向 import aggregator (循环依赖)。
+    """
+    executor = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        yield executor
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 # 批量任务超时 (秒) — ThreadPoolExecutor as_completed / future.result
 # 单次 HTTP 超时 8s，重试 2 次最坏 ~25s/请求；10-30 线程并发下:

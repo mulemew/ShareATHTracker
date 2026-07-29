@@ -9,6 +9,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
+from datasources import bounded_pool
 from datasources import session, TIMEOUT_LONG, logger, classify_error, retry
 
 # --- Headers ---
@@ -104,7 +105,7 @@ def fetch_popularity_for_stocks(codes):
     prev_ranks = _load_prev_ranks()
 
     # 三个维度并行拉取
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with bounded_pool(3) as pool:
         f_follow = pool.submit(_fetch_field, 'follow', 'xq_follow')
         f_tweet = pool.submit(_fetch_field, 'tweet', 'xq_tweet')
         f_follow7d = pool.submit(_fetch_field, 'follow7d', 'xq_follow7d')

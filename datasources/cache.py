@@ -97,7 +97,9 @@ def prune(max_age=_PRUNE_MAX_AGE):
         now = time.time()
         removed = 0
         for name in os.listdir(CACHE_DIR):
-            if not name.endswith('.pkl'):
+            # .tmp 是被中途杀掉的写入残留 —— scan_once 用 os._exit 退出，
+            # 正在写缓存的线程会被直接掐断。不清理的话会越积越多。
+            if not name.endswith(('.pkl', '.tmp')):
                 continue
             p = os.path.join(CACHE_DIR, name)
             try:

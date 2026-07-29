@@ -23,6 +23,7 @@ import os
 import re
 
 from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, retry, BATCH_TIMEOUT, classify_error
+from datasources import bounded_pool
 from datasources.cache import cached
 
 # 个股概念标签缓存时长 —— 见 fetch_stock_concepts 的说明，取短是有意的
@@ -609,7 +610,7 @@ def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
           f"({cached_count} yesterday-ranks cached)")
 
     result = {}
-    with ThreadPoolExecutor(max_workers=10) as executor:
+    with bounded_pool(10) as executor:
         futures = {
             executor.submit(
                 fetch_stock_rank, code, today_str, yesterday_str,
@@ -850,7 +851,7 @@ def _fetch_industry_ranking_via_time():
         return None
 
     results = []
-    with ThreadPoolExecutor(max_workers=15) as pool:
+    with bounded_pool(15) as pool:
         futures = {pool.submit(_fetch_one, c): c for c in THS_INDUSTRY_CODES}
         try:
             for f in as_completed(futures, timeout=BATCH_TIMEOUT['mini']):

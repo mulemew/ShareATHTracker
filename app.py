@@ -17,7 +17,6 @@ import hmac
 import subprocess
 
 import threading
-import traceback
 import logging
 import requests as req_lib
 from contextlib import asynccontextmanager
@@ -385,7 +384,7 @@ def run_scan() -> str:
         return msg
 
     except Exception as exc:
-        log.error("扫描调度出错:\n%s", traceback.format_exc())
+        log.error("扫描调度出错:\n%s", log_config.compact_traceback(exc, BASE_DIR))
         with _lock:
             _state["last_error"] = str(exc)
             _state["consecutive_failures"] += 1

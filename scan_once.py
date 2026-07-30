@@ -66,6 +66,9 @@ def _exit(code: int):
 if __name__ == "__main__":
     try:
         _exit(main())
-    except Exception:
-        log.exception("扫描失败")
+    except Exception as e:
+        # 不用 log.exception —— 一个网络异常的完整 traceback 有 60 行，
+        # 其中 50 多行是第三方库内部栈。故障往往每轮复现，一天 370 轮
+        # 就是两万多行噪音，反而把有用信息淹了。
+        log.error("扫描失败:\n%s", log_config.compact_traceback(e, _DIR))
         _exit(EXIT_ERROR)

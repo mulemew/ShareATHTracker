@@ -18,6 +18,8 @@
 
 import logging
 import os
+import sys
+import traceback
 
 FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
 DATEFMT = "%Y-%m-%d %H:%M:%S"
@@ -78,3 +80,43 @@ def configure():
 def summary_logger():
     """返回单行摘要专用 logger (不受 VERBOSE_SCAN 影响)。"""
     return logging.getLogger(SUMMARY_LOGGER)
+
+
+def compact_traceback(exc=None, base_dir=None):
+    """只保留本项目代码的调用帧，滤掉 requests/urllib3/multiprocessing 的内部栈。
+
+    一个网络异常的完整 traceback 有 60 行，其中 50 多行是第三方库的内部
+    调用链，对定位问题毫无帮助。而故障往往每轮复现 —— 一天 370 轮就是
+    两万多行纯噪音，正好把真正有用的信息淹掉。
+
+    保留: 本项目的调用帧 + 异常类型和消息 (含最内层 cause)。
+    需要完整栈时设 VERBOSE_SCAN=1 或 LOG_LEVEL=DEBUG。
+    """
+    if exc is None:
+        exc = sys.exc_info()[1]
+    if exc is None:
+        return "(无异常信息)"
+
+    if is_verbose() or os.environ.get("LOG_LEVEL", "").strip().upper() == "DEBUG":
+        return "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+
+    base_dir = base_dir or os.path.dirname(os.path.abspath(__file__))
+    lines = []
+    for frame in traceback.extract_tb(exc.__traceback__):
+        if os.path.abspath(frame.filename).startswith(base_dir):
+            src = f" | {frame.line.strip()}" if frame.line else ""
+            lines.append(f"  {os.path.basename(frame.filename)}:{frame.lineno} "
+                         f"in {frame.name}{src}")
+    if not lines:
+        lines.append("  (调用栈全在第三方库内)")
+
+    # 异常链: 最内层的 cause 往往才是真实原因
+    chain = []
+    cur, depth = exc, 0
+    while cur is not None and depth < 4:
+        chain.append(f"{type(cur).__name__}: {cur}")
+        cur = cur.__cause__ or cur.__context__
+        depth += 1
+
+    return ("\n".join(lines) + "\n  " + "\n  caused by ".join(chain)
+            + "\n  (完整调用栈: 设 VERBOSE_SCAN=1)")

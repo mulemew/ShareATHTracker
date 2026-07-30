@@ -40,6 +40,21 @@ logging.getLogger('urllib3.connectionpool').setLevel(logging.ERROR)
 #  错误分类 — 所有模块统一使用
 # =====================================================================
 
+def _innermost(msg):
+    """从 urllib3 层层包裹的报错里抽出最内层的真实原因。
+
+    典型形态:
+      HTTPSConnectionPool(host='x', port=443): Max retries exceeded with url: /a
+      (Caused by ProtocolError('Connection aborted.',
+       RemoteDisconnected('Remote end closed connection without response')))
+    只取 "Caused by" 之后的部分，避免日志里全是重复的 host/url 噪音。
+    """
+    marker = 'Caused by '
+    idx = msg.find(marker)
+    inner = msg[idx + len(marker):] if idx >= 0 else msg
+    return inner.strip().rstrip(')').strip()[:160] or '未知'
+
+
 def classify_error(e):
     """将异常分类为可读的错误类型字符串。
 
@@ -86,8 +101,15 @@ def classify_error(e):
                 return "连接被拒绝(端口未开或防火墙)"
             if 'timed out' in msg or 'Timeout' in msg:
                 return "连接超时(重试耗尽)"
-            return "网络不通(重试耗尽)"
-        return f"网络不通({type(e).__name__})"
+            if 'RemoteDisconnected' in msg or 'without response' in msg:
+                return "服务端主动断开连接(RemoteDisconnected)"
+            if 'SSLError' in msg or 'TLS' in msg:
+                return "TLS握手失败(重试耗尽)"
+            # 兜底分类必须带上真实异常，否则这里是个黑洞:
+            # 原来所有说不清的连接错误都打成"网络不通(重试耗尽)"，
+            # 完全无法判断到底是限流、服务端抖动还是配置问题。
+            return f"连接失败(重试耗尽): {_innermost(msg)}"
+        return f"网络不通({type(e).__name__}: {msg[:120]})"
     if isinstance(e, json.JSONDecodeError):
         return "JSON解析失败(响应非JSON格式)"
     if isinstance(e, ValueError):
@@ -135,9 +157,21 @@ DEFAULT_HEADERS = {
     'Connection': 'keep-alive',
 }
 
-# 每域名每秒请求数上限。原来是 50 —— 对这些接口高得离谱，
-# 等于没有限速。实际批量并发也就 10-30 线程，8/s 足够且安全得多。
-RATE_PER_SECOND = float(os.environ.get('RATE_PER_SECOND', '8'))
+# 每域名每秒请求数上限 (原项目是 50，等于没有限速)。
+#
+# 这个值不能只图保守 —— 它和 BATCH_TIMEOUT 是乘法关系:
+# 同一域名下单批次能完成的请求数上限 = RATE_PER_SECOND × 批次超时。
+# 超过就必然被截断，而 verify_candidates_batch 被截断意味着**验证不完的
+# 新高股会静默地不进报告**，恰恰发生在新高最多、最该看的日子。
+#
+#   verify (月K+日K, 都打 d.10jqka): 15s 预算, 100 只候选 = 200 请求
+#     -> 至少需要 14/s
+#   概念标签 (d.10jqka):             12s 预算, 100 只 = 100 请求
+#     -> 至少需要 8.4/s
+#
+# 20/s 对上面两种最坏情况都有余量，同时仍比原来的 50 紧 2.5 倍。
+# 若真的开始出现 403/429 (会有 [session] ... 退避 的日志)，再往下调。
+RATE_PER_SECOND = float(os.environ.get('RATE_PER_SECOND', '20'))
 
 # 被判定为反爬拦截 (403/429/418) 后的退避。原来固定 5 秒就继续打 ——
 # 这正是把"软限流"熬成"硬封禁"的标准做法。改为指数退避，
@@ -450,6 +484,11 @@ def retry(retries=2, delay=0.3, backoff=2, default=None):
         default: 全部失败后的返回值
     """
     def decorator(fn):
+        # 三个数据源模块里的函数同名 (都叫 fetch_monthly_kline / fetch_daily_kline)，
+        # 只打函数名根本分不清是哪个源失败了 —— 必须带上模块名。
+        source = fn.__module__.rsplit('.', 1)[-1]
+        label = f"{source}.{fn.__name__}"
+
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
             wait = delay
@@ -458,17 +497,19 @@ def retry(retries=2, delay=0.3, backoff=2, default=None):
                     return fn(*args, **kwargs)
                 except SourceBackoff as e:
                     # 退避期内重试毫无意义 —— 只会白等，还挡住降级路径
-                    logger.debug(f"[retry] {fn.__name__} 跳过重试: {e}")
+                    logger.debug(f"[retry] {label} 跳过重试: {e}")
                     return default
                 except Exception as e:
                     err_type = classify_error(e)
                     if attempt < retries:
-                        logger.debug(f"[retry] {fn.__name__} 第{attempt+1}次失败: "
+                        logger.debug(f"[retry] {label} 第{attempt+1}次失败: "
                                      f"{err_type}, {wait:.1f}s后重试...")
                         time.sleep(wait)
                         wait *= backoff
                     else:
-                        logger.warning(f"[retry] {fn.__name__} {1+retries}次尝试均失败: {err_type}")
+                        target = args[1] if len(args) > 1 else (args[0] if args else '')
+                        logger.warning(f"[retry] {label}{f'({target})' if target else ''} "
+                                       f"{1+retries}次尝试均失败: {err_type}")
             return default
         return wrapper
     return decorator

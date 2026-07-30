@@ -188,6 +188,16 @@ class SourceBackoff(Exception):
     """
 
 
+class RealtimeUnavailable(Exception):
+    """实时行情整体拿不到 —— 本轮应干净跳过，而不是抛栈把整轮打挂。
+
+    实时行情是新高判定的左值 (今日最高价)，缺了就没法判定，
+    没有降级空间。但它也不该以未捕获异常的形式冒到顶层:
+    那样日志里是一大坨 traceback + exit=1，看着像程序崩了，
+    实际只是上游抖了一下，下一轮就好。
+    """
+
+
 # =====================================================================
 #  bounded_pool — 不等待卡死 worker 的线程池
 # =====================================================================
@@ -474,6 +484,20 @@ session = SmartSession()
 # =====================================================================
 #  @retry — 应用层重试装饰器
 # =====================================================================
+def _target_hint(args):
+    """从调用参数里挑一个能定位问题的短标识，如股票代码。
+
+    必须限长: 有些被装饰的函数第二个参数是整份股票代码表 (5000+ 项)，
+    直接 format 进日志会往每条 WARNING 里灌几十 KB。
+    """
+    for a in args[1:2] or args[:1]:
+        if isinstance(a, str) and 0 < len(a) <= 16:
+            return f"({a})"
+        if isinstance(a, (list, tuple, set, dict)):
+            return f"({len(a)}项)"
+    return ""
+
+
 def retry(retries=2, delay=0.3, backoff=2, default=None):
     """指数退避重试。
 
@@ -507,8 +531,7 @@ def retry(retries=2, delay=0.3, backoff=2, default=None):
                         time.sleep(wait)
                         wait *= backoff
                     else:
-                        target = args[1] if len(args) > 1 else (args[0] if args else '')
-                        logger.warning(f"[retry] {label}{f'({target})' if target else ''} "
+                        logger.warning(f"[retry] {label}{_target_hint(args)} "
                                        f"{1+retries}次尝试均失败: {err_type}")
             return default
         return wrapper

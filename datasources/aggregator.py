@@ -15,7 +15,7 @@ from requests.exceptions import ConnectionError as RequestsConnectionError
 from datasources import (
     MAX_WORKERS, logger, session, TIMEOUT, datasource,
     set_source_health, get_source_health, BATCH_TIMEOUT, classify_error,
-    bounded_pool,
+    bounded_pool, RealtimeUnavailable,
 )
 from datasources import tencent, ths, eastmoney, easyquotation_ds, xueqiu, legu
 from datasources.cache import cached

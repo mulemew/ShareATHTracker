@@ -24,7 +24,8 @@ from easyquotation import helpers
 import logging
 _logger = logging.getLogger('datasources.easyquotation')
 
-from datasources import POOL_SIZE, TIMEOUT, TIMEOUT_LONG, session, classify_error
+from datasources import (POOL_SIZE, TIMEOUT, TIMEOUT_LONG, session, classify_error,
+                         retry, RealtimeUnavailable)
 
 _codes_lock = threading.Lock()
 
@@ -153,20 +154,41 @@ def get_all_codes():
     return result
 
 
+@retry(retries=2, delay=1.0, backoff=2)
+def _fetch_realtime(q, codes):
+    """拉一次全量实时行情。
+
+    q.real() 内部把代码切片后用 multiprocessing.pool.ThreadPool.map 并发拉取，
+    而 pool.map 会把**任意一个分片**的异常重新抛出，导致整批 5000+ 只的结果
+    全部丢弃。所以这里必须整体重试 —— 一次偶发的读超时不该废掉一整轮扫描。
+    重试代价只是十来个请求，相对单轮 ~150 个请求可以忽略。
+    """
+    return q.real(codes)
+
+
 def get_realtime_data(stock_list):
-    """Get real-time quotes for all stocks"""
+    """Get real-time quotes for all stocks.
+
+    Raises:
+        RealtimeUnavailable: 重试后仍拿不到。实时行情是新高判定的左值，
+            没有降级空间，本轮只能整体跳过。
+    """
     import easyquotation
     q = easyquotation.use('tencent')
     # Enlarge easyquotation's connection pool to avoid "Connection pool is full" warnings
     _eq_adapter = HTTPAdapter(pool_connections=POOL_SIZE, pool_maxsize=POOL_SIZE)
     q._session.mount("https://", _eq_adapter)
     q._session.mount("http://", _eq_adapter)
-    # q.real() 内部用 ThreadPool.map 阻塞等待所有分片，任一分片无超时挂起
-    # 就会拖死整轮扫描 — 强制注入超时
+    # easyquotation 内部请求不传 timeout，无超时会永久阻塞 — 强制注入
     _force_session_timeout(q._session, TIMEOUT)
 
     codes = [c for _, c, _ in stock_list]
     _logger.info(f"获取实时行情: {len(codes)}只")
-    data = q.real(codes)
+
+    data = _fetch_realtime(q, codes)
+    if not data:
+        raise RealtimeUnavailable(
+            f"实时行情获取失败 ({len(codes)} 只)，3 次尝试均未成功")
+
     _logger.info(f"实时行情获取完成: {len(data)}只")
     return data

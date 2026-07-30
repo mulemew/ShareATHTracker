@@ -1221,7 +1221,15 @@ def main():
     logger.info(f"Got historical data for {len(historical)} stocks")
 
     # Step 2: Real-time data
-    realtime = aggregator.get_realtime_data(stock_list)
+    # 实时行情提供"今日最高价" —— 新高判定的左值，没有备用源可降级。
+    # 拿不到就整轮跳过，保留上一版报告；不要让它以未捕获异常冒到顶层，
+    # 那样日志里是一大坨 traceback + exit=1，看着像崩了，实际只是上游抖动。
+    try:
+        realtime = aggregator.get_realtime_data(stock_list)
+    except aggregator.RealtimeUnavailable as e:
+        logger.error(f"{e}，本轮跳过")
+        summary.warning(f"扫描跳过 | 实时行情不可用 | 保留上一版报告")
+        return 'skipped'
 
     # offline_mode 已在 preflight 阶段统一计算
 

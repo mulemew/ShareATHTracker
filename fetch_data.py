@@ -50,9 +50,16 @@ _last_is_trading_day = None   # 最近一次交易日判断 (bool)
 _last_trade_date = ''         # 最近交易日日期 (YYYY-MM-DD)
 
 
-def _log_summary(new_high_count, sentiment=None, note=''):
-    """每轮扫描的单行结论。非 verbose 模式下这是唯一一行 INFO。"""
+def _log_summary(new_high_count, sentiment=None, note='', coverage=None):
+    """每轮扫描的单行结论。非 verbose 模式下这是唯一一行 INFO。
+
+    coverage=(已缓存, 全市场): 月K缓存没建满时必须显式标出 —— Pass 1 只在
+    已缓存的股票里筛候选，缓存不全时"新高 0 只"是缓存的问题而不是行情的
+    问题。线上因为没这个信息，排查花了很久。
+    """
     parts = [f"新高 {new_high_count} 只"]
+    if coverage and coverage[0] < coverage[1] * 0.95:
+        parts.insert(0, f"⚠ 月K缓存仅 {coverage[0]}/{coverage[1]} 只，结果不完整")
     if sentiment:
         parts.append(f"涨停 {sentiment.get('limit_up', 0)} "
                      f"跌停 {sentiment.get('limit_down', 0)} "
@@ -1240,7 +1247,7 @@ def main():
     if not new_highs:
         logger.info("No stocks found hitting all-time highs today.")
         _write_json_atomic(RESULT_FILE, [])
-        _log_summary(0, sentiment)
+        _log_summary(0, sentiment, coverage=(len(historical), len(stock_list)))
         return 'empty'
 
     # Step 4: Set defaults & supplement daily klines for stocks missing from verify cache
@@ -1398,7 +1405,7 @@ def main():
         output.append(row)
     _write_json_atomic(RESULT_FILE, output, indent=2)
     logger.info(f"Results saved to {RESULT_FILE}")
-    _log_summary(len(new_highs), sentiment)
+    _log_summary(len(new_highs), sentiment, coverage=(len(historical), len(stock_list)))
     return 'ok'
 
 

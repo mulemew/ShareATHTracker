@@ -10,6 +10,7 @@ APScheduler 的 max_instances=1 会把之后每次触发都跳过，报告永久
 子进程可以直接 kill，Web 服务和磁盘缓存都不受影响。
 """
 
+import json
 import os
 import sys
 import hashlib
@@ -44,6 +45,10 @@ IDLE_POLL_SECONDS = 60
 # 所以首轮给足；缓存建好后正常一轮只要几十秒，超时收紧到能卡住一轮但不卡住一天。
 SCAN_TIMEOUT_WARM = 420
 SCAN_TIMEOUT_COLD = 1500
+
+# 月K缓存覆盖数低于此值即视为"仍在重建"，本轮按冷启动给长超时。
+# 全市场 A 股约 5200 只 (剔除北交所后)。
+CACHE_COMPLETE_MIN = 4500
 
 # Cloudflare R2 deployment config (via HF Spaces Secrets)
 R2_ENDPOINT = os.environ.get("R2_ENDPOINT", "")
@@ -90,6 +95,19 @@ _state = {
 
 def _now_cst() -> datetime:
     return datetime.now(CST)
+
+
+def _cache_coverage() -> int:
+    """historical_highs.json 里已缓存的股票数。文件不存在返回 0。
+
+    这是判断冷启动的依据 —— 全市场约 5200 只，明显少于这个数就说明
+    月K缓存还没建完，本轮仍属于重建阶段，需要更长的超时预算。
+    """
+    try:
+        with open(CACHE_FILE, "r", encoding="utf-8") as f:
+            return len(json.load(f))
+    except (OSError, ValueError):
+        return 0
 
 
 # 交易日判断缓存。"是交易日"缓存整天；"非交易日"只缓存 10 分钟 ——
@@ -331,13 +349,23 @@ def run_scan() -> str:
     if not _is_trading_window():
         trading_note = "（当前非交易时段，数据可能为上一交易日）"
 
-    # 月K缓存不存在 = 冷启动，要建全市场 ~5000 只的缓存，给更长的超时
-    is_cold = not os.path.exists(CACHE_FILE)
+    # 冷启动判据必须看缓存**完整度**，不能只看文件在不在。
+    # 一次没建完的重建会留下一个残缺的 historical_highs.json，
+    # 之后每轮都被当成 warm (420s) —— 而重建本身就要几百秒，于是每轮都在
+    # 420s 被强杀，进度不落盘，缓存永远建不起来，Pass 1 筛不出候选，
+    # 报告一直是"新高 0 只"。这个坑在线上真实发生过。
+    is_cold = _cache_coverage() < CACHE_COMPLETE_MIN
     timeout = SCAN_TIMEOUT_COLD if is_cold else SCAN_TIMEOUT_WARM
     started = _time.monotonic()
 
     try:
-        log.debug(f"开始扫描 ... (子进程, 超时 {timeout}s{', 冷启动' if is_cold else ''})")
+        if is_cold:
+            # 这条必须是 INFO: 缓存没建完时报告会一直是"新高 0 只"，
+            # 不把重建进度暴露出来，看日志的人根本无从判断
+            log.info(f"月K缓存重建中 ({_cache_coverage()}/{CACHE_COMPLETE_MIN}+ 只)，"
+                     f"本轮按冷启动执行 (超时 {timeout}s)")
+        else:
+            log.debug(f"开始扫描 ... (子进程, 超时 {timeout}s)")
         code, timed_out = _run_scan_subprocess(timeout)
         duration = _time.monotonic() - started
 

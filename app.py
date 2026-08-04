@@ -40,6 +40,9 @@ CST = timezone(timedelta(hours=8))
 SCAN_MIN_GAP_SECONDS = 5
 # 非交易时段的空转检查间隔
 IDLE_POLL_SECONDS = 60
+# 发布线程的轮询间隔。这是报告刷新延迟的上界: 扫描一落检查点，
+# 最多这么久之后报告就会更新，与扫描本身跑多久、是否超时无关。
+REPORT_PUBLISH_POLL = 10
 
 # 子进程硬超时。冷启动要把全市场 ~5000 只的月K缓存建起来 (BATCH_TIMEOUT['large']=300s)，
 # 所以首轮给足；缓存建好后正常一轮只要几十秒，超时收紧到能卡住一轮但不卡住一天。
@@ -341,14 +344,19 @@ def _kill_process_tree(proc):
 
 
 def _publish_checkpoint() -> bool:
-    """扫描被超时杀掉后，用它落下的检查点数据出一版报告。
+    """只要检查点比现有报告新，就发布一版报告。
 
-    fetch_data 在做富化 (概念/换手/公告/人气) 之前会把新高名单和全部价格类
-    指标写进 new_high_stocks.json。富化正是最容易把单轮拖到超时的部分，
-    一旦被杀，generate_report 根本轮不到执行 —— 那样"每轮都超时"就等于
-    "报告永远不更新"。
+    由独立的发布线程周期性调用 (见 _publish_loop) —— **报告发布不能和扫描
+    的生命周期绑死**。原来只在扫描结束时才发布，于是:
+      - 扫描被超时杀掉 -> 那轮零产出
+      - 连续超时把预算放宽到 2400s -> 报告 40 分钟才更新一次
+    刷新频率和"让慢扫描跑完"这两个目标不该互相牵制。解耦之后，
+    扫描负责写检查点，发布器只管盯着检查点，各管各的。
 
-    只在检查点确实比现有报告新时才重新生成，避免拿旧数据刷新时间戳。
+    fetch_data 在做富化 (概念/换手/公告/人气) 之前就会把新高名单和全部
+    价格类指标写盘，所以富化还在跑的时候报告就已经能更新了。
+
+    只在检查点确实比现有报告新时才重新生成，避免拿旧数据刷时间戳。
     generate_report 是纯本地操作 (读 JSON 写 HTML)，不发任何网络请求。
 
     Returns:
@@ -431,9 +439,7 @@ def run_scan() -> str:
                 _state["consecutive_timeouts"] += 1
                 _state["timeouts"] += 1
                 _state["last_duration"] = duration
-            # 被杀的那轮 generate_report 没轮到执行 —— 但 fetch_data 在富化
-            # 之前已经落过检查点。用它出一版报告，否则"每轮都超时"就等于
-            # "报告永远不更新"。
+            # 立刻发一次，不等发布线程下一次轮询 (被杀那轮的检查点已落盘)
             published = _publish_checkpoint()
             msg = (f"扫描超时 ({timeout}s) 已终止，"
                    f"{'已用检查点数据出报告' if published else '保留上一版报告'} {trading_note}")
@@ -544,12 +550,29 @@ def _scan_loop():
         _stop_event.wait(gap)
 
 
+def _publish_loop():
+    """独立的发布线程: 检查点一落盘就发布报告，不等扫描结束。
+
+    这条线程是"报告刷新频率"的下界保证 —— 无论扫描跑多久、是否被超时
+    杀掉、预算被放宽到多少，只要 fetch_data 落了新检查点，
+    最多 REPORT_PUBLISH_POLL 秒之后报告就会更新。
+    """
+    while not _stop_event.is_set():
+        try:
+            _publish_checkpoint()
+        except Exception:
+            log.exception("Checkpoint publish failed")
+        _stop_event.wait(REPORT_PUBLISH_POLL)
+
+
 def _start_background_work():
-    """启动扫描循环。由 FastAPI lifespan 调用，不在 import 时执行 ——
+    """启动扫描循环和发布循环。由 FastAPI lifespan 调用，不在 import 时执行 ——
     import 时启副作用会让多 worker 部署重复扫描，也让模块无法被安全导入。"""
     threading.Thread(target=_scan_loop, name="scan-loop", daemon=True).start()
+    threading.Thread(target=_publish_loop, name="publish-loop", daemon=True).start()
     log.info(f"Scan loop started (轮次间隔 {SCAN_MIN_GAP_SECONDS}s, "
-             f"空闲轮询 {IDLE_POLL_SECONDS}s)")
+             f"空闲轮询 {IDLE_POLL_SECONDS}s), "
+             f"报告发布轮询 {REPORT_PUBLISH_POLL}s")
 
 
 # ---------------------------------------------------------------------------

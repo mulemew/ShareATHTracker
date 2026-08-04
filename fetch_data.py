@@ -48,11 +48,11 @@ BACKFILL_BUDGET_SECONDS = 90
 # 截止时刻，之后每个批次能用的时间是 min(自己的预算, 距截止还剩多少)，
 # 富化类的可选阶段在时间不够时整段跳过。核心链路 (实时行情 -> 筛新高 ->
 # 算指标 -> 落检查点) 受保护，永远会跑完。
+# 月K缓存重建**整段不计入**这个预算 —— 它只在冷启动/新股上市时才有活干，
+# 跑多久都不影响稳态。用"缓存覆盖数够不够"这种阈值来切换预算是错的:
+# 总有几百只票 (次新/停牌/退市) 永远拉不到月K，覆盖数到不了阈值，
+# 于是每轮都走宽预算，稳态就再也回不到每分钟了。
 PIPELINE_BUDGET_SECONDS = float(os.environ.get('PIPELINE_BUDGET', '50'))
-# 冷启动那几轮要重建全市场 ~5000 只月K，不能被 50s 掐死 —— 那会让缓存
-# 永远建不完。缓存建满之前用宽预算，建满后自动回到 50s。
-COLD_PIPELINE_BUDGET_SECONDS = float(os.environ.get('COLD_PIPELINE_BUDGET', '900'))
-CACHE_COMPLETE_MIN = 4500
 # 可选阶段至少要剩这么多秒才启动，否则直接跳过
 OPTIONAL_STAGE_MIN_SECONDS = 6
 
@@ -1162,18 +1162,7 @@ def main():
     # 定下本轮的截止时刻 —— 所有批次超时都会自动收敛到剩余时间之内
     import time as _t
     _t0 = _t.monotonic()
-    _cached_n = 0
-    try:
-        with open(CACHE_FILE, 'r', encoding='utf-8') as _f:
-            _cached_n = len(json.load(_f))
-    except (OSError, ValueError):
-        pass
-    _budget = (PIPELINE_BUDGET_SECONDS if _cached_n >= CACHE_COMPLETE_MIN
-               else COLD_PIPELINE_BUDGET_SECONDS)
-    if _cached_n < CACHE_COMPLETE_MIN:
-        logger.info(f"月K缓存 {_cached_n} 只 (<{CACHE_COMPLETE_MIN})，"
-                    f"本轮用冷启动预算 {_budget:.0f}s")
-    aggregator.set_deadline(_t0 + _budget)
+    aggregator.set_deadline(_t0 + PIPELINE_BUDGET_SECONDS)
 
     # Clear per-scan hfq cache
     aggregator.clear_hfq_cache()
@@ -1268,7 +1257,15 @@ def main():
     logger.info(f"Total A-share stocks: {len(stock_list)}")
 
     # Step 1: Historical highs
+    # 缓存重建 (冷启动/新股) 不计入单轮预算: 它想跑多久跑多久，跑完之后
+    # 把这段时间加回截止时刻，让后面的流水线照样拿满 PIPELINE_BUDGET。
+    # 稳态下 to_fetch 为空，这里近乎零耗时，预算等于没被动过。
+    _t_rebuild = _t.monotonic()
     historical = fetch_all_historical_highs(stock_list)
+    _rebuild_cost = _t.monotonic() - _t_rebuild
+    if _rebuild_cost > 1.0:
+        aggregator.set_deadline(_t0 + PIPELINE_BUDGET_SECONDS + _rebuild_cost)
+        logger.info(f"月K缓存重建耗时 {_rebuild_cost:.0f}s (不计入单轮预算)")
     logger.info(f"Got historical data for {len(historical)} stocks")
 
     # Step 2: Real-time data
@@ -1464,7 +1461,10 @@ def main():
     _log_summary(len(new_highs), sentiment,
                  note='' if enriched else '⚠ 时间不足，已跳过富化',
                  coverage=(len(historical), len(stock_list)))
-    logger.info(f"本轮耗时 {_t.monotonic() - _t0:.1f}s / 预算 {_budget:.0f}s")
+    _elapsed = _t.monotonic() - _t0
+    logger.info(f"本轮耗时 {_elapsed:.1f}s "
+                f"(预算 {PIPELINE_BUDGET_SECONDS:.0f}s"
+                f"{f' + 缓存重建 {_rebuild_cost:.0f}s' if _rebuild_cost > 1.0 else ''})")
     aggregator.set_deadline(None)
     return 'ok'
 

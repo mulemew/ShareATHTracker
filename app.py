@@ -44,17 +44,18 @@ IDLE_POLL_SECONDS = 60
 # 最多这么久之后报告就会更新，与扫描本身跑多久、是否超时无关。
 REPORT_PUBLISH_POLL = 10
 
-# 子进程硬超时。冷启动要把全市场 ~5000 只的月K缓存建起来 (BATCH_TIMEOUT['large']=300s)，
-# 所以首轮给足；缓存建好后正常一轮只要几十秒，超时收紧到能卡住一轮但不卡住一天。
+# 子进程硬超时 —— 只是兜底网。单轮时长由 fetch_data 的 PIPELINE_BUDGET
+# 自己封顶 (月K缓存重建那段除外，它不计入预算)，这里只负责在预算机制本身
+# 失效时把进程杀掉。
+#
+# 刻意**不**按"缓存是否建满"分冷/热两档: 总有几百只票 (次新/停牌/退市)
+# 永远拉不到月K，覆盖数到不了任何绝对阈值，那样每轮都会走宽档，
+# 稳态就再也回不到每分钟了。冷启动那几轮如果真的超了，下面的
+# 逐轮放宽机制会接住，而且缓存进度是分批落盘的，不会白跑。
 SCAN_TIMEOUT_WARM = 420
-SCAN_TIMEOUT_COLD = 1500
 # 连续超时时逐轮放宽预算的上限。固定预算会陷入死循环:
 # 每轮都在同一个值上被杀 -> 每轮零产出 -> 报告永不更新。
 SCAN_TIMEOUT_MAX = 2400
-
-# 月K缓存覆盖数低于此值即视为"仍在重建"，本轮按冷启动给长超时。
-# 全市场 A 股约 5200 只 (剔除北交所后)。
-CACHE_COMPLETE_MIN = 4500
 
 # Cloudflare R2 deployment config (via HF Spaces Secrets)
 R2_ENDPOINT = os.environ.get("R2_ENDPOINT", "")
@@ -64,7 +65,7 @@ R2_SECRET_KEY = os.environ.get("R2_SECRET_KEY", "")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
-CACHE_FILE = os.path.join(BASE_DIR, "historical_highs.json")  # 覆盖度 = 是否冷启动
+CACHE_FILE = os.path.join(BASE_DIR, "historical_highs.json")  # 月K缓存
 RESULT_FILE = os.path.join(BASE_DIR, "new_high_stocks.json")  # 检查点，发布线程盯它
 SCAN_SCRIPT = os.path.join(BASE_DIR, "scan_once.py")
 
@@ -106,10 +107,10 @@ def _now_cst() -> datetime:
 
 
 def _cache_coverage() -> int:
-    """historical_highs.json 里已缓存的股票数。文件不存在返回 0。
+    """historical_highs.json 里已缓存的股票数，供 /api/status 观察重建进度。
 
-    这是判断冷启动的依据 —— 全市场约 5200 只，明显少于这个数就说明
-    月K缓存还没建完，本轮仍属于重建阶段，需要更长的超时预算。
+    刻意不拿它来切换超时档位 —— 总有几百只票 (次新/停牌/退市) 永远拉不到
+    月K，任何绝对阈值都会被永久卡住。
     """
     try:
         with open(CACHE_FILE, "r", encoding="utf-8") as f:
@@ -409,8 +410,7 @@ def run_scan() -> str:
     # 之后每轮都被当成 warm (420s) —— 而重建本身就要几百秒，于是每轮都在
     # 420s 被强杀，进度不落盘，缓存永远建不起来，Pass 1 筛不出候选，
     # 报告一直是"新高 0 只"。这个坑在线上真实发生过。
-    is_cold = _cache_coverage() < CACHE_COMPLETE_MIN
-    timeout = SCAN_TIMEOUT_COLD if is_cold else SCAN_TIMEOUT_WARM
+    timeout = SCAN_TIMEOUT_WARM
     # 连续超时说明这个预算根本不够 (网络慢/冷启动数据量大)。固定预算会
     # 让每轮都在同一个值上被杀，永远跑不完 —— 逐轮翻倍直到封顶。
     with _lock:
@@ -423,13 +423,7 @@ def run_scan() -> str:
     started = _time.monotonic()
 
     try:
-        if is_cold:
-            # 这条必须是 INFO: 缓存没建完时报告会一直是"新高 0 只"，
-            # 不把重建进度暴露出来，看日志的人根本无从判断
-            log.info(f"月K缓存重建中 ({_cache_coverage()}/{CACHE_COMPLETE_MIN}+ 只)，"
-                     f"本轮按冷启动执行 (超时 {timeout}s)")
-        else:
-            log.debug(f"开始扫描 ... (子进程, 超时 {timeout}s)")
+        log.debug(f"开始扫描 ... (子进程, 超时 {timeout}s)")
         code, timed_out = _run_scan_subprocess(timeout)
         duration = _time.monotonic() - started
 
@@ -645,6 +639,7 @@ async def status():
             "consecutive_failures": _state["consecutive_failures"],
             "timeouts": _state["timeouts"],
             "consecutive_timeouts": _state["consecutive_timeouts"],
+            "cached_stocks": _cache_coverage(),
             "running_for_sec": (round(_time.monotonic() - running_since, 1)
                                 if running_since else 0),
         }

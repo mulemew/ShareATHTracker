@@ -75,6 +75,22 @@ def _log_summary(new_high_count, sentiment=None, note='', coverage=None):
     summary.info("扫描完成 | " + " | ".join(parts))
 
 
+def _serialize(new_highs):
+    """新高列表 -> 可写盘的 JSON 结构 (剔除下划线开头的内部字段)。
+
+    检查点和终版共用同一份序列化逻辑，保证两者字段完全一致。
+    """
+    output = []
+    for s in new_highs:
+        row = {k: v for k, v in s.items() if not k.startswith('_')}
+        if s.get('_concept_codes'):
+            codes = s['_concept_codes']
+            n_tags = len((s.get('concept', '') or '').split('/'))
+            row['concept_codes'] = '/'.join(codes[:n_tags])
+        output.append(row)
+    return output
+
+
 def _write_json_atomic(path, data, **dump_kwargs):
     """先写临时文件再 os.replace — 避免写到一半被中断留下损坏的 JSON。
 
@@ -1310,6 +1326,15 @@ def main():
     # Step 6: Extra metrics
     new_highs = add_extra_metrics(new_highs, daily_klines_cache)
 
+    # --- 检查点 ---
+    # 到这里新高名单和全部价格类指标已经算完，这就是报告的核心内容。
+    # 后面的富化步骤 (概念/换手/公告/人气) 全是网络请求，正是最容易把
+    # 单轮拖到硬超时被强杀的部分 —— 一旦被杀，整轮零产出，报告不更新。
+    # 所以先把核心结果落盘: 即使后续被杀，父进程也能据此发布一版
+    # "有新高有指标、缺题材人气"的报告，远好过完全不更新。
+    _write_json_atomic(RESULT_FILE, _serialize(new_highs), indent=2)
+    logger.info(f"检查点已落盘: {len(new_highs)} 只 (富化前)")
+
     # Step 7-10: Fetch concepts, turnover, announcements (parallel)
     concepts_res, turnover_res, ann_res = aggregator.fetch_enrichment_parallel(new_highs, ann_days=14)
     new_highs = _apply_concepts(new_highs, concepts_res)
@@ -1395,15 +1420,7 @@ def main():
               f"强度:{s.get('strength_score',0):5.1f}")
 
     # Save results
-    output = []
-    for s in new_highs:
-        row = {k: v for k, v in s.items() if not k.startswith('_')}
-        if s.get('_concept_codes'):
-            codes = s['_concept_codes']
-            n_tags = len((s.get('concept', '') or '').split('/'))
-            row['concept_codes'] = '/'.join(codes[:n_tags])
-        output.append(row)
-    _write_json_atomic(RESULT_FILE, output, indent=2)
+    _write_json_atomic(RESULT_FILE, _serialize(new_highs), indent=2)
     logger.info(f"Results saved to {RESULT_FILE}")
     _log_summary(len(new_highs), sentiment, coverage=(len(historical), len(stock_list)))
     return 'ok'

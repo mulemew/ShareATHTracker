@@ -45,6 +45,9 @@ IDLE_POLL_SECONDS = 60
 # 所以首轮给足；缓存建好后正常一轮只要几十秒，超时收紧到能卡住一轮但不卡住一天。
 SCAN_TIMEOUT_WARM = 420
 SCAN_TIMEOUT_COLD = 1500
+# 连续超时时逐轮放宽预算的上限。固定预算会陷入死循环:
+# 每轮都在同一个值上被杀 -> 每轮零产出 -> 报告永不更新。
+SCAN_TIMEOUT_MAX = 2400
 
 # 月K缓存覆盖数低于此值即视为"仍在重建"，本轮按冷启动给长超时。
 # 全市场 A 股约 5200 只 (剔除北交所后)。
@@ -89,6 +92,7 @@ _state = {
     "last_duration": 0.0,
     "initial_scan_done": False,
     "consecutive_failures": 0,
+    "consecutive_timeouts": 0,
     "timeouts": 0,
 }
 
@@ -336,6 +340,48 @@ def _kill_process_tree(proc):
         log.error(f"子进程 {proc.pid} 强杀后仍未退出")
 
 
+def _publish_checkpoint() -> bool:
+    """扫描被超时杀掉后，用它落下的检查点数据出一版报告。
+
+    fetch_data 在做富化 (概念/换手/公告/人气) 之前会把新高名单和全部价格类
+    指标写进 new_high_stocks.json。富化正是最容易把单轮拖到超时的部分，
+    一旦被杀，generate_report 根本轮不到执行 —— 那样"每轮都超时"就等于
+    "报告永远不更新"。
+
+    只在检查点确实比现有报告新时才重新生成，避免拿旧数据刷新时间戳。
+    generate_report 是纯本地操作 (读 JSON 写 HTML)，不发任何网络请求。
+
+    Returns:
+        True 表示报告已更新。
+    """
+    try:
+        result_mtime = os.path.getmtime(RESULT_FILE)
+    except OSError:
+        return False
+    try:
+        if result_mtime <= os.path.getmtime(INDEX_FILE):
+            return False      # 检查点不比现有报告新，没什么可发布的
+    except OSError:
+        pass                  # 还没有报告，那就更该生成
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-u", "-c",
+             "import generate_report; generate_report.main()"],
+            cwd=BASE_DIR, timeout=60,
+        )
+        if proc.returncode == 0:
+            log.info("已用检查点数据发布报告 (缺题材/人气，价格指标完整)")
+            deploy_to_r2()
+            return True
+        log.warning(f"检查点报告生成失败 (exit={proc.returncode})")
+    except subprocess.TimeoutExpired:
+        log.warning("检查点报告生成超时")
+    except Exception as e:
+        log.warning(f"检查点报告生成出错: {e}")
+    return False
+
+
 def run_scan() -> str:
     import time as _time
 
@@ -356,6 +402,15 @@ def run_scan() -> str:
     # 报告一直是"新高 0 只"。这个坑在线上真实发生过。
     is_cold = _cache_coverage() < CACHE_COMPLETE_MIN
     timeout = SCAN_TIMEOUT_COLD if is_cold else SCAN_TIMEOUT_WARM
+    # 连续超时说明这个预算根本不够 (网络慢/冷启动数据量大)。固定预算会
+    # 让每轮都在同一个值上被杀，永远跑不完 —— 逐轮翻倍直到封顶。
+    with _lock:
+        _consec_timeouts = _state["consecutive_timeouts"]
+    if _consec_timeouts:
+        widened = min(timeout * (2 ** _consec_timeouts), SCAN_TIMEOUT_MAX)
+        if widened > timeout:
+            log.warning(f"已连续超时 {_consec_timeouts} 轮，本轮预算放宽到 {widened}s")
+            timeout = widened
     started = _time.monotonic()
 
     try:
@@ -370,13 +425,19 @@ def run_scan() -> str:
         duration = _time.monotonic() - started
 
         if timed_out:
-            msg = f"扫描超时 ({timeout}s) 已终止，保留上一版报告 {trading_note}"
-            log.error(msg)
             with _lock:
                 _state["last_error"] = f"scan timeout after {timeout}s"
                 _state["consecutive_failures"] += 1
+                _state["consecutive_timeouts"] += 1
                 _state["timeouts"] += 1
                 _state["last_duration"] = duration
+            # 被杀的那轮 generate_report 没轮到执行 —— 但 fetch_data 在富化
+            # 之前已经落过检查点。用它出一版报告，否则"每轮都超时"就等于
+            # "报告永远不更新"。
+            published = _publish_checkpoint()
+            msg = (f"扫描超时 ({timeout}s) 已终止，"
+                   f"{'已用检查点数据出报告' if published else '保留上一版报告'} {trading_note}")
+            log.error(msg)
             return msg
 
         if code == EXIT_OK:
@@ -389,6 +450,7 @@ def run_scan() -> str:
                 _state["last_error"] = ""
                 _state["initial_scan_done"] = True
                 _state["consecutive_failures"] = 0
+                _state["consecutive_timeouts"] = 0
                 _state["last_duration"] = duration
             return status
 
@@ -398,6 +460,7 @@ def run_scan() -> str:
             with _lock:
                 _state["last_error"] = "scan skipped: datasources unreachable"
                 _state["consecutive_failures"] += 1
+                _state["consecutive_timeouts"] = 0
                 _state["last_duration"] = duration
                 # 跳过也算跑通了一轮，避免非交易日永远卡在"首扫未完成"
                 _state["initial_scan_done"] = True
@@ -557,6 +620,7 @@ async def status():
             "last_duration_sec": round(_state["last_duration"], 1),
             "consecutive_failures": _state["consecutive_failures"],
             "timeouts": _state["timeouts"],
+            "consecutive_timeouts": _state["consecutive_timeouts"],
             "running_for_sec": (round(_time.monotonic() - running_since, 1)
                                 if running_since else 0),
         }

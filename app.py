@@ -64,7 +64,8 @@ R2_SECRET_KEY = os.environ.get("R2_SECRET_KEY", "")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_FILE = os.path.join(BASE_DIR, "index.html")
-CACHE_FILE = os.path.join(BASE_DIR, "historical_highs.json")  # 存在与否 = 是否冷启动
+CACHE_FILE = os.path.join(BASE_DIR, "historical_highs.json")  # 覆盖度 = 是否冷启动
+RESULT_FILE = os.path.join(BASE_DIR, "new_high_stocks.json")  # 检查点，发布线程盯它
 SCAN_SCRIPT = os.path.join(BASE_DIR, "scan_once.py")
 
 # scan_once.py 的退出码

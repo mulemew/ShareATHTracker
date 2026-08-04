@@ -242,6 +242,42 @@ BATCH_TIMEOUT = {
 
 
 # =====================================================================
+#  全局截止时间 — 单轮扫描的硬预算
+# =====================================================================
+# 各批次预算相加会超过一分钟，靠"估计"永远保证不了单轮时长。
+# 改成自顶向下: 扫描开始时定一个截止时刻，之后每个批次能用的时间
+# 是 min(自己的预算, 距截止还剩多少)，可选阶段在时间不够时直接跳过。
+# 这样单轮时长是**构造出来的上界**，不是观测出来的经验值。
+_deadline = None
+
+
+def set_deadline(monotonic_ts):
+    """设定本轮扫描的截止时刻 (time.monotonic 时间戳)。None 表示不限时。"""
+    global _deadline
+    _deadline = monotonic_ts
+
+
+def time_left():
+    """距截止还剩多少秒。未设截止时返回 inf。"""
+    if _deadline is None:
+        return float('inf')
+    return _deadline - time.monotonic()
+
+
+def budget(key, reserve=0.0):
+    """本批次实际可用秒数 = min(该批次预算, 剩余时间 - 预留)。
+
+    Args:
+        reserve: 给后续必做步骤预留的秒数，不让本批次吃光。
+    """
+    b = BATCH_TIMEOUT[key]
+    left = time_left()
+    if left == float('inf'):
+        return b
+    return max(1.0, min(b, left - reserve))
+
+
+# =====================================================================
 #  代理池 — 默认完全不启用
 # =====================================================================
 class _ProxyPool:

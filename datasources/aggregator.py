@@ -15,8 +15,9 @@ from requests.exceptions import ConnectionError as RequestsConnectionError
 from datasources import (
     MAX_WORKERS, logger, session, TIMEOUT, datasource,
     set_source_health, get_source_health, BATCH_TIMEOUT, classify_error,
-    bounded_pool, RealtimeUnavailable,
+    bounded_pool, RealtimeUnavailable, budget, time_left,
 )
+from datasources import set_deadline  # noqa: F401  (转出给 fetch_data)
 from datasources import tencent, ths, eastmoney, easyquotation_ds, xueqiu, legu
 from datasources.cache import cached
 
@@ -24,6 +25,9 @@ from datasources.cache import cached
 # 只缓存"变化远慢于扫描周期"的数据。实时行情、当日涨跌停池、verify 阶段的
 # K线一律不缓存 —— 那些直接决定选股结果，缓存会让报告失真。
 HEALTH_TTL = 180      # 数据源连通性: 8 个请求 + ~11s/轮，可达性不会每分钟变
+# 超过 TTL 但在这个期限内: 直接用旧值并后台刷新，调用方零等待。
+# 健康探测只是自检，却曾串行占掉单轮扫描一半的时间 —— 它不该在关键路径上。
+HEALTH_STALE_TTL = 3600
 CALENDAR_TTL = 6 * 3600   # 交易日历: 一天只变一次
 POPULARITY_TTL = 150  # 人气排名: 上游本身就是分钟级更新 (这段占 ~17s)
 
@@ -166,7 +170,7 @@ def check_datasource_health():
     return health, is_trading, last_trade_date, warnings
 
 
-@cached(HEALTH_TTL, namespace='datasource_health')
+@cached(HEALTH_TTL, namespace='datasource_health', stale_ttl=HEALTH_STALE_TTL)
 def _compute_datasource_health(today_str):
     """实际执行 8 个探测。
 
@@ -456,7 +460,7 @@ def prefetch_daily_klines(stocks, days=250):
             for s in stocks
         }
         try:
-            for f in as_completed(futures, timeout=BATCH_TIMEOUT['small']):
+            for f in as_completed(futures, timeout=budget('small')):
                 code = futures[f]
                 try:
                     klines = f.result()
@@ -465,7 +469,7 @@ def prefetch_daily_klines(stocks, days=250):
                 except Exception as e:
                     logger.warning(f"Daily kline prefetch failed for {code}: {e}")
         except TimeoutError:
-            logger.warning(f"日K预取超时({BATCH_TIMEOUT['small']}s): {len(cache)}/{len(stocks)}完成")
+            logger.warning(f"日K预取超时({budget('small')}s): {len(cache)}/{len(stocks)}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -523,7 +527,7 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False, daily_kl
     with bounded_pool(20) as executor:
         futures = [executor.submit(_verify_one, c) for c in candidates]
         try:
-            for f in as_completed(futures, timeout=BATCH_TIMEOUT['medium']):
+            for f in as_completed(futures, timeout=budget('medium')):
                 try:
                     code, rt, hist, fresh, daily_ath, daily_ath_date, daily_klines = f.result()
                     results[code] = (rt, hist, fresh, daily_ath, daily_ath_date)
@@ -532,7 +536,7 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False, daily_kl
                 except Exception as e:
                     logger.warning(f"Verify candidate failed: {e}")
         except TimeoutError:
-            logger.warning(f"候选验证超时({BATCH_TIMEOUT['medium']}s): {len(results)}/{len(candidates)}完成")
+            logger.warning(f"候选验证超时({budget('medium')}s): {len(results)}/{len(candidates)}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -553,14 +557,14 @@ def fetch_all_concepts_batch(stocks):
             for s in stocks
         }
         try:
-            for f in as_completed(futures, timeout=BATCH_TIMEOUT['small']):
+            for f in as_completed(futures, timeout=budget('small')):
                 code = futures[f]
                 try:
                     results[code] = f.result()
                 except Exception as e:
                     logger.warning(f"THS concepts failed for {code}: {e}")
         except TimeoutError:
-            logger.warning(f"行业/概念获取超时({BATCH_TIMEOUT['small']}s): {len(results)}/{len(stocks)}完成")
+            logger.warning(f"行业/概念获取超时({budget('small')}s): {len(results)}/{len(stocks)}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -768,7 +772,7 @@ def fetch_free_float_turnover_batch(stocks):
     with bounded_pool(10) as executor:
         futures = [executor.submit(eastmoney.fetch_free_float_turnover_for_stock, s) for s in stocks]
         try:
-            for f in as_completed(futures, timeout=BATCH_TIMEOUT['medium']):
+            for f in as_completed(futures, timeout=budget('medium')):
                 try:
                     code, turnover = f.result()
                     if turnover is not None:
@@ -776,7 +780,7 @@ def fetch_free_float_turnover_batch(stocks):
                 except Exception as e:
                     logger.warning(f"EM turnover failed: {e}")
         except TimeoutError:
-            logger.warning(f"换手率获取超时({BATCH_TIMEOUT['medium']}s): {len(results)}/{len(stocks)}完成")
+            logger.warning(f"换手率获取超时({budget('medium')}s): {len(results)}/{len(stocks)}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -810,7 +814,7 @@ def fetch_announcements_batch(stocks, days=14):
             for s in to_fetch
         ]
         try:
-            for f in as_completed(futures, timeout=BATCH_TIMEOUT['small']):
+            for f in as_completed(futures, timeout=budget('small')):
                 try:
                     code, items = f.result()
                     cached[code] = items
@@ -818,7 +822,7 @@ def fetch_announcements_batch(stocks, days=14):
                     logger.warning(f"EM announcements failed: {e}")
         except TimeoutError:
             fetched = sum(1 for s in to_fetch if s['code'] in cached)
-            logger.warning(f"公告获取超时({BATCH_TIMEOUT['small']}s): {fetched}/{len(to_fetch)}完成")
+            logger.warning(f"公告获取超时({budget('small')}s): {fetched}/{len(to_fetch)}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -847,17 +851,17 @@ def fetch_enrichment_parallel(stocks, ann_days=14):
         f_ann = executor.submit(fetch_announcements_batch, stocks, ann_days)
 
         try:
-            concepts_result = f_concepts.result(timeout=BATCH_TIMEOUT['medium'])
+            concepts_result = f_concepts.result(timeout=budget('medium'))
         except Exception as e:
             logger.warning(f"概念标签批量失败: {classify_error(e)}")
             concepts_result = {}
         try:
-            turnover_result = f_turnover.result(timeout=BATCH_TIMEOUT['medium'])
+            turnover_result = f_turnover.result(timeout=budget('medium'))
         except Exception as e:
             logger.warning(f"换手率批量失败: {classify_error(e)}")
             turnover_result = {}
         try:
-            announcements_result = f_ann.result(timeout=BATCH_TIMEOUT['medium'])
+            announcements_result = f_ann.result(timeout=budget('medium'))
         except Exception as e:
             logger.warning(f"公告批量失败: {classify_error(e)}")
             announcements_result = {}
@@ -898,7 +902,7 @@ def _fetch_popularity_batch_cached(pairs):
                     for p, c in stock_pairs
                 }
                 try:
-                    for f in as_completed(futures, timeout=BATCH_TIMEOUT['small']):
+                    for f in as_completed(futures, timeout=budget('small')):
                         code = futures[f]
                         try:
                             res = f.result()
@@ -907,7 +911,7 @@ def _fetch_popularity_batch_cached(pairs):
                         except Exception as e:
                             logger.warning(f"EM stock rank failed for {code}: {e}")
                 except TimeoutError:
-                    logger.warning(f"EM人气排名超时({BATCH_TIMEOUT['small']}s): {len(result)}/{len(stock_pairs)}完成")
+                    logger.warning(f"EM人气排名超时({budget('small')}s): {len(result)}/{len(stock_pairs)}完成")
                     for f in futures:
                         if not f.done():
                             f.cancel()
@@ -917,17 +921,17 @@ def _fetch_popularity_batch_cached(pairs):
         f_xq = executor.submit(xueqiu.fetch_popularity_for_stocks, codes)
 
         try:
-            em_data = f_em.result(timeout=BATCH_TIMEOUT['medium'])
+            em_data = f_em.result(timeout=budget('medium'))
         except Exception as e:
             logger.warning(f"EM人气排名失败: {classify_error(e)}")
             em_data = {}
         try:
-            ths_data = f_ths.result(timeout=BATCH_TIMEOUT['medium'])
+            ths_data = f_ths.result(timeout=budget('medium'))
         except Exception as e:
             logger.warning(f"THS人气排名失败: {classify_error(e)}")
             ths_data = {}
         try:
-            xq_data = f_xq.result(timeout=BATCH_TIMEOUT['medium'])
+            xq_data = f_xq.result(timeout=budget('medium'))
         except Exception as e:
             logger.warning(f"雪球人气排名失败: {classify_error(e)}")
             xq_data = {}

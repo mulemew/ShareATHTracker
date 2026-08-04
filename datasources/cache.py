@@ -30,6 +30,7 @@ import os
 import pickle
 import random
 import tempfile
+import threading
 import time
 
 logger = logging.getLogger('datasources.cache')
@@ -114,7 +115,7 @@ def prune(max_age=_PRUNE_MAX_AGE):
         pass
 
 
-def cached(ttl, namespace=None, skip_if=None):
+def cached(ttl, namespace=None, skip_if=None, stale_ttl=None):
     """磁盘 TTL 缓存装饰器。
 
     Args:
@@ -123,12 +124,41 @@ def cached(ttl, namespace=None, skip_if=None):
         skip_if:   可选断言 (返回值) -> bool，为 True 时不写缓存。
                    默认不缓存 None —— 失败返回的 None 缓存下来会把
                    一次偶发失败放大成 ttl 秒内的持续失败。
+        stale_ttl: 陈旧容忍期 (秒)。缓存超过 ttl 但未超过 stale_ttl 时，
+                   **立即返回旧值**并在后台线程刷新 —— 调用方一秒都不用等。
+                   用于那些"必须有值但不必最新"的数据 (典型是数据源连通性
+                   探测: 它只是自检，却曾占掉单轮扫描一半的时间)。
 
     缓存读写的任何异常都被吞掉并回退到实际调用，缓存层永远不会
     成为新的故障点。
     """
     def decorator(fn):
         ns = namespace or f"{fn.__module__}.{fn.__qualname__}"
+        refreshing = set()
+        refresh_lock = threading.Lock()
+
+        def _refresh_async(path, args, kwargs):
+            """后台刷新。同一个 key 同时只允许一个刷新在跑。"""
+            with refresh_lock:
+                if path in refreshing:
+                    return
+                refreshing.add(path)
+
+            def _work():
+                try:
+                    result = fn(*args, **kwargs)
+                    should_skip = (result is None) if skip_if is None else skip_if(result)
+                    if not should_skip:
+                        _write(path, result)
+                        logger.debug(f"[cache] 后台刷新完成 {ns}")
+                except Exception as e:
+                    logger.debug(f"[cache] 后台刷新失败 {ns}: {e}")
+                finally:
+                    with refresh_lock:
+                        refreshing.discard(path)
+
+            threading.Thread(target=_work, name=f"cache-refresh-{ns}",
+                             daemon=True).start()
 
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
@@ -145,6 +175,13 @@ def cached(ttl, namespace=None, skip_if=None):
             if hit:
                 logger.debug(f"[cache] 命中 {ns}")
                 return value
+
+            if stale_ttl:
+                stale_hit, stale_value = _read(path, stale_ttl)
+                if stale_hit:
+                    logger.debug(f"[cache] 用陈旧值 {ns}，后台刷新中")
+                    _refresh_async(path, args, kwargs)
+                    return stale_value
 
             result = fn(*args, **kwargs)
 

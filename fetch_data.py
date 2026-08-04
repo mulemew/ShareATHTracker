@@ -44,6 +44,18 @@ SENTIMENT_HISTORY_FILE = os.path.join(_DIR, 'sentiment_history.json')
 # 超预算就停下，剩余日期下轮继续，避免把首轮扫描拖到被超时杀掉。
 BACKFILL_BUDGET_SECONDS = 90
 
+# 单轮扫描的硬预算 (秒)。这是**约束**，不是观测值 —— 扫描一开始就定下
+# 截止时刻，之后每个批次能用的时间是 min(自己的预算, 距截止还剩多少)，
+# 富化类的可选阶段在时间不够时整段跳过。核心链路 (实时行情 -> 筛新高 ->
+# 算指标 -> 落检查点) 受保护，永远会跑完。
+PIPELINE_BUDGET_SECONDS = float(os.environ.get('PIPELINE_BUDGET', '50'))
+# 冷启动那几轮要重建全市场 ~5000 只月K，不能被 50s 掐死 —— 那会让缓存
+# 永远建不完。缓存建满之前用宽预算，建满后自动回到 50s。
+COLD_PIPELINE_BUDGET_SECONDS = float(os.environ.get('COLD_PIPELINE_BUDGET', '900'))
+CACHE_COMPLETE_MIN = 4500
+# 可选阶段至少要剩这么多秒才启动，否则直接跳过
+OPTIONAL_STAGE_MIN_SECONDS = 6
+
 _initialized = False          # 情绪回补仅首次成功后置 True
 _last_health = None           # 最近一次健康检查结果 (dict)
 _last_is_trading_day = None   # 最近一次交易日判断 (bool)
@@ -1147,6 +1159,22 @@ def main():
     logger.info("A股历史新高股票筛选器")
     logger.info("=" * 60)
 
+    # 定下本轮的截止时刻 —— 所有批次超时都会自动收敛到剩余时间之内
+    import time as _t
+    _t0 = _t.monotonic()
+    _cached_n = 0
+    try:
+        with open(CACHE_FILE, 'r', encoding='utf-8') as _f:
+            _cached_n = len(json.load(_f))
+    except (OSError, ValueError):
+        pass
+    _budget = (PIPELINE_BUDGET_SECONDS if _cached_n >= CACHE_COMPLETE_MIN
+               else COLD_PIPELINE_BUDGET_SECONDS)
+    if _cached_n < CACHE_COMPLETE_MIN:
+        logger.info(f"月K缓存 {_cached_n} 只 (<{CACHE_COMPLETE_MIN})，"
+                    f"本轮用冷启动预算 {_budget:.0f}s")
+    aggregator.set_deadline(_t0 + _budget)
+
     # Clear per-scan hfq cache
     aggregator.clear_hfq_cache()
 
@@ -1336,10 +1364,17 @@ def main():
     logger.info(f"检查点已落盘: {len(new_highs)} 只 (富化前)")
 
     # Step 7-10: Fetch concepts, turnover, announcements (parallel)
-    concepts_res, turnover_res, ann_res = aggregator.fetch_enrichment_parallel(new_highs, ann_days=14)
-    new_highs = _apply_concepts(new_highs, concepts_res)
-    new_highs = _apply_turnover(new_highs, turnover_res)
-    new_highs = _apply_announcements(new_highs, ann_res)
+    # 以下全是"锦上添花"的富化数据 —— 缺了报告照样能看 (新高名单和价格
+    # 指标已在检查点里)。时间不够就整段跳过，绝不为了它们超出单轮预算。
+    enriched = False
+    if aggregator.time_left() >= OPTIONAL_STAGE_MIN_SECONDS:
+        concepts_res, turnover_res, ann_res = aggregator.fetch_enrichment_parallel(new_highs, ann_days=14)
+        new_highs = _apply_concepts(new_highs, concepts_res)
+        new_highs = _apply_turnover(new_highs, turnover_res)
+        new_highs = _apply_announcements(new_highs, ann_res)
+        enriched = True
+    else:
+        logger.warning(f"[budget] 剩余 {aggregator.time_left():.1f}s，跳过概念/换手/公告")
 
     # Assign driving concept
     new_highs, board_ranks, hottest, persistent_concepts, industry_chg_map, heat_by_name = assign_driving_concept(new_highs)
@@ -1391,17 +1426,21 @@ def main():
 
     # Save industry index changes + Fetch popularity (parallel)
     # 两个 result() 都要带超时 —— 不带的话这里就是流水线上最后一个无界等待点
-    with aggregator.bounded_pool(2) as _pool:
-        _f_ind = _pool.submit(aggregator.supplement_industry_chg, industry_chg_map)
-        _f_pop = _pool.submit(fetch_popularity, new_highs)
-        try:
-            _f_ind.result(timeout=60)  # supplement_industry_chg modifies map in place
-        except Exception as e:
-            logger.warning(f"行业涨跌幅补充失败: {e}")
-        try:
-            new_highs = _f_pop.result(timeout=60)
-        except Exception as e:
-            logger.warning(f"人气排名获取失败: {e}")
+    _left = aggregator.time_left()
+    if _left >= OPTIONAL_STAGE_MIN_SECONDS:
+        with aggregator.bounded_pool(2) as _pool:
+            _f_ind = _pool.submit(aggregator.supplement_industry_chg, industry_chg_map)
+            _f_pop = _pool.submit(fetch_popularity, new_highs)
+            try:
+                _f_ind.result(timeout=max(1, _left))  # 就地修改 industry_chg_map
+            except Exception as e:
+                logger.warning(f"行业涨跌幅补充失败: {e}")
+            try:
+                new_highs = _f_pop.result(timeout=max(1, aggregator.time_left()))
+            except Exception as e:
+                logger.warning(f"人气排名获取失败: {e}")
+    else:
+        logger.warning(f"[budget] 剩余 {_left:.1f}s，跳过人气排名/行业涨跌幅")
 
     industry_chg_file = os.path.join(os.path.dirname(__file__), 'industry_chg.json')
     _write_json_atomic(industry_chg_file, industry_chg_map, separators=(',', ':'))
@@ -1422,7 +1461,11 @@ def main():
     # Save results
     _write_json_atomic(RESULT_FILE, _serialize(new_highs), indent=2)
     logger.info(f"Results saved to {RESULT_FILE}")
-    _log_summary(len(new_highs), sentiment, coverage=(len(historical), len(stock_list)))
+    _log_summary(len(new_highs), sentiment,
+                 note='' if enriched else '⚠ 时间不足，已跳过富化',
+                 coverage=(len(historical), len(stock_list)))
+    logger.info(f"本轮耗时 {_t.monotonic() - _t0:.1f}s / 预算 {_budget:.0f}s")
+    aggregator.set_deadline(None)
     return 'ok'
 
 

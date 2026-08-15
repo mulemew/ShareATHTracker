@@ -15,7 +15,7 @@ from requests.exceptions import ConnectionError as RequestsConnectionError
 from datasources import (
     MAX_WORKERS, logger, session, TIMEOUT, datasource,
     set_source_health, get_source_health, BATCH_TIMEOUT, classify_error,
-    bounded_pool, RealtimeUnavailable, budget, time_left,
+    bounded_pool, RealtimeUnavailable, budget, time_left, CORE_VERIFY_FLOOR,
 )
 from datasources import set_deadline  # noqa: F401  (转出给 fetch_data)
 from datasources import tencent, ths, eastmoney, easyquotation_ds, xueqiu, legu
@@ -524,10 +524,12 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False, daily_kl
         return code, rt, hist, fresh, daily_ath, daily_ath_date, daily_klines
 
     results = {}
+    # 核心批次: 用保底预算，不让前面的可选阶段把它压到 1s 兜底值。
+    verify_budget = budget('medium', floor=CORE_VERIFY_FLOOR)
     with bounded_pool(20) as executor:
         futures = [executor.submit(_verify_one, c) for c in candidates]
         try:
-            for f in as_completed(futures, timeout=budget('medium')):
+            for f in as_completed(futures, timeout=verify_budget):
                 try:
                     code, rt, hist, fresh, daily_ath, daily_ath_date, daily_klines = f.result()
                     results[code] = (rt, hist, fresh, daily_ath, daily_ath_date)
@@ -536,7 +538,8 @@ def verify_candidates_batch(candidates, prefix_map, offline_mode=False, daily_kl
                 except Exception as e:
                     logger.warning(f"Verify candidate failed: {e}")
         except TimeoutError:
-            logger.warning(f"候选验证超时({budget('medium')}s): {len(results)}/{len(candidates)}完成")
+            logger.warning(f"候选验证超时({verify_budget:.0f}s): "
+                           f"{len(results)}/{len(candidates)}完成")
             for f in futures:
                 if not f.done():
                     f.cancel()
@@ -987,6 +990,17 @@ def _fetch_advance_decline():
 def fetch_market_sentiment_data():
     """获取市场情绪原始数据（涨跌停池、涨跌家数、热门题材等）。
 
+    9 个取数任务互相独立，**并发**执行。原来是逐条串行的，总耗时等于各源
+    延迟之和，而单个请求最坏要 ~25s (8s 超时 × 2 次重试) —— 这一段能吃掉
+    整轮扫描的大半预算，把后面的阶段全挤没。并发后总耗时等于最慢的那一个。
+    (`_compute_datasource_health` 早先因为完全相同的原因做过相同的改造。)
+
+    **取数并发、合并串行**: 下面的合并顺序和原来逐条抓取时逐字一致，
+    像"涨跌家数没拿到时才用乐咕补"这种先后依赖不受并发影响。
+
+    整批带 budget() 超时: 某个源挂住时本轮就少几个字段 (前端各字段独立
+    降级)，而不是把整条流水线拖下水。
+
     降级逻辑由 @datasource 装饰器自动处理。
     Returns:
         dict — 原始情绪指标，不含周期判断
@@ -996,28 +1010,83 @@ def fetch_market_sentiment_data():
         'consecutive_limit_up': 0, 'advance': 0, 'decline': 0, 'flat': 0,
     }
 
+    def _concept_rank():
+        """概念涨幅榜 + 汇总页。汇总页要拿榜首的名字去查，这两步只能串行。"""
+        ranking = ths.fetch_concept_ranking()
+        if not ranking:
+            return None
+        return ranking[0], ths.get_concept_summary()
+
+    def _industry_rank():
+        ranking = ths.fetch_industry_ranking()
+        if not ranking:
+            return None
+        return ranking[0], ths.get_industry_summary()
+
+    tasks = {
+        'limit_up':    _fetch_limit_up,
+        'limit_down':  _fetch_limit_down,
+        'broken':      _fetch_broken_pool,
+        'adv_dec':     _fetch_advance_decline,
+        'legu':        legu.fetch_market_activity,
+        'top_heat':    ths.fetch_top_heat_theme,
+        'hot_concept': ths.fetch_market_hot_concept,
+        'concept':     _concept_rank,
+        'industry':    _industry_rank,
+    }
+    _LABELS = {
+        'limit_up': '涨停池', 'limit_down': '跌停池', 'broken': '炸板池',
+        'adv_dec': '涨跌家数', 'legu': '乐咕活跃度', 'top_heat': '最热题材',
+        'hot_concept': '最热概念', 'concept': '概念涨幅榜', 'industry': '行业涨幅榜',
+    }
+    # 乐咕只是给已有字段做补充，挂了不影响任何展示 —— 保持 debug，
+    # 否则这个源一旦长期不可用，每轮一行 WARNING 就是纯噪音。
+    _QUIET = {'legu'}
+
+    got = {}
+    sentiment_budget = budget('medium')
+    with bounded_pool(len(tasks)) as executor:
+        futures = {executor.submit(fn): key for key, fn in tasks.items()}
+        try:
+            for f in as_completed(futures, timeout=sentiment_budget):
+                key = futures[f]
+                try:
+                    got[key] = f.result()
+                except Exception as e:
+                    _emit = logger.debug if key in _QUIET else logger.warning
+                    _emit(f"[sentiment] {_LABELS[key]} 获取失败: {classify_error(e)}")
+        except TimeoutError:
+            pending = [_LABELS[futures[f]] for f in futures if not f.done()]
+            logger.warning(f"[sentiment] 取数超时({sentiment_budget:.0f}s)，"
+                           f"本轮缺: {', '.join(pending)}")
+            for f in futures:
+                if not f.done():
+                    f.cancel()
+
+    # --- 以下全是本地合并，无网络请求 ---
+
     # 1. 涨停池
-    result = _fetch_limit_up()
+    result = got.get('limit_up')
     if result and isinstance(result, tuple) and len(result) == 2:
         sentiment['limit_up'] = result[0]
         sentiment['consecutive_limit_up'] = result[1]
 
     # 2. 跌停池
-    sentiment['limit_down'] = _fetch_limit_down()
+    sentiment['limit_down'] = got.get('limit_down') or 0
 
     # 3. 炸板池
-    sentiment['broken_limit_up'] = _fetch_broken_pool()
+    sentiment['broken_limit_up'] = got.get('broken') or 0
 
     # 4. 涨跌家数
-    result = _fetch_advance_decline()
+    result = got.get('adv_dec')
     if result and isinstance(result, tuple) and len(result) == 3:
         sentiment['advance'] = result[0]
         sentiment['decline'] = result[1]
         sentiment['flat'] = result[2]
 
     # 5. 乐咕市场活跃度补充数据 (真实涨停/跌停、活跃度)
-    try:
-        legu_data = legu.fetch_market_activity()
+    legu_data = got.get('legu')
+    if legu_data:
         sentiment['limit_up_real'] = legu_data.get('limit_up_real', 0)
         sentiment['limit_down_real'] = legu_data.get('limit_down_real', 0)
         sentiment['market_activity'] = legu_data.get('activity', '')
@@ -1026,11 +1095,9 @@ def fetch_market_sentiment_data():
             sentiment['advance'] = legu_data['advance']
             sentiment['decline'] = legu_data['decline']
             sentiment['flat'] = legu_data['flat'] + legu_data.get('halt', 0)
-    except Exception as e:
-        logger.debug(f"[LEGU] 市场活跃度获取失败: {e}")
 
     # 6. 最热题材 (THS)
-    heat_info = ths.fetch_top_heat_theme()
+    heat_info = got.get('top_heat')
     if heat_info:
         sentiment['top_heat_theme'] = heat_info['name']
         sentiment['top_heat_score'] = heat_info['heat_score']
@@ -1038,51 +1105,41 @@ def fetch_market_sentiment_data():
 
     # 7. 市场最热概念 (THS) — 涨停维度 + 涨跌幅维度
     # 7a. 涨停维度: block_top API (按涨停活跃度)
-    hot_name, hot_chg, hot_lu_num = ths.fetch_market_hot_concept()
+    hot_name, hot_chg, hot_lu_num = got.get('hot_concept') or (None, 0, 0)
     if hot_name:
         sentiment['market_hot_concept'] = hot_name
         sentiment['market_hot_concept_chg'] = hot_chg
         sentiment['market_hot_concept_lu_num'] = hot_lu_num
 
     # 7b. 涨跌幅维度: 概念汇总页 (按板块指数涨幅)
-    try:
-        concept_ranking = ths.fetch_concept_ranking()
-        if concept_ranking:
-            top_concept = concept_ranking[0]
-            sentiment['market_hot_concept_by_chg'] = top_concept[1]
-            sentiment['market_hot_concept_by_chg_pct'] = top_concept[2]
-            concept_summary = ths.get_concept_summary()
-            top_info = concept_summary.get(top_concept[1], {})
-            if top_info:
-                sentiment['market_hot_concept_by_chg_lead_stock'] = top_info.get('lead_stock', '')
-                sentiment['market_hot_concept_by_chg_lead_code'] = top_info.get('lead_code', '')
-                sentiment['market_hot_concept_by_chg_lead_chg'] = top_info.get('lead_chg')
-            logger.info(f"[THS] 概念涨幅第一: {top_concept[1]} ({top_concept[2]:+.2f}%)"
-                  f"{' · 领涨: ' + top_info.get('lead_stock','') if top_info.get('lead_stock') else ''}")
-    except Exception as e:
-        logger.warning(f"THS概念排名获取失败: {classify_error(e)}")
+    if got.get('concept'):
+        top_concept, concept_summary = got['concept']
+        sentiment['market_hot_concept_by_chg'] = top_concept[1]
+        sentiment['market_hot_concept_by_chg_pct'] = top_concept[2]
+        top_info = concept_summary.get(top_concept[1], {})
+        if top_info:
+            sentiment['market_hot_concept_by_chg_lead_stock'] = top_info.get('lead_stock', '')
+            sentiment['market_hot_concept_by_chg_lead_code'] = top_info.get('lead_code', '')
+            sentiment['market_hot_concept_by_chg_lead_chg'] = top_info.get('lead_chg')
+        logger.info(f"[THS] 概念涨幅第一: {top_concept[1]} ({top_concept[2]:+.2f}%)"
+              f"{' · 领涨: ' + top_info.get('lead_stock','') if top_info.get('lead_stock') else ''}")
 
     # 8. 市场最热行业 (THS)
-    try:
-        industry_ranking = ths.fetch_industry_ranking()
-        if industry_ranking:
-            top = industry_ranking[0]
-            sentiment['market_hot_industry'] = top[1]
-            sentiment['market_hot_industry_chg'] = top[2]
-            # Enrich with full summary data (leading stock, net inflow, etc.)
-            summary = ths.get_industry_summary()
-            top_info = summary.get(top[1], {})
-            if top_info:
-                sentiment['market_hot_industry_lead_stock'] = top_info.get('lead_stock', '')
-                sentiment['market_hot_industry_lead_code'] = top_info.get('lead_code', '')
-                sentiment['market_hot_industry_lead_chg'] = top_info.get('lead_chg')
-                sentiment['market_hot_industry_net_inflow'] = top_info.get('net_inflow')
-                sentiment['market_hot_industry_up_count'] = top_info.get('up_count')
-                sentiment['market_hot_industry_down_count'] = top_info.get('down_count')
-            logger.info(f"[THS] 市场最强行业: {top[1]} ({top[2]:+.2f}%)"
-                  f"{' · 领涨: ' + top_info.get('lead_stock','') if top_info.get('lead_stock') else ''}")
-    except Exception as e:
-        logger.warning(f"THS行业排名获取失败: {classify_error(e)}")
+    if got.get('industry'):
+        top, summary = got['industry']
+        sentiment['market_hot_industry'] = top[1]
+        sentiment['market_hot_industry_chg'] = top[2]
+        # Enrich with full summary data (leading stock, net inflow, etc.)
+        top_info = summary.get(top[1], {})
+        if top_info:
+            sentiment['market_hot_industry_lead_stock'] = top_info.get('lead_stock', '')
+            sentiment['market_hot_industry_lead_code'] = top_info.get('lead_code', '')
+            sentiment['market_hot_industry_lead_chg'] = top_info.get('lead_chg')
+            sentiment['market_hot_industry_net_inflow'] = top_info.get('net_inflow')
+            sentiment['market_hot_industry_up_count'] = top_info.get('up_count')
+            sentiment['market_hot_industry_down_count'] = top_info.get('down_count')
+        logger.info(f"[THS] 市场最强行业: {top[1]} ({top[2]:+.2f}%)"
+              f"{' · 领涨: ' + top_info.get('lead_stock','') if top_info.get('lead_stock') else ''}")
 
     return sentiment
 

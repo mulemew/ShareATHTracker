@@ -185,7 +185,11 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
       Pass 1: Use cached ATH for quick filtering (candidates)
       Pass 2: Re-fetch monthly klines for candidates to verify & update cache
     Returns:
-      (new_highs, daily_klines_cache) — daily_klines_cache 来自 verify 阶段，供后续直接使用
+      (new_highs, daily_klines_cache, verify_cov)
+      daily_klines_cache: 来自 verify 阶段，供后续直接使用
+      verify_cov: (已验证数, 候选数) —— 调用方据此区分"真的没有新高"和
+                  "候选一个都没验完"。空列表在这两种情况下长得一模一样，
+                  但前者该写盘、后者绝不能写盘 (会覆盖掉上一轮的正确结果)。
     """
     board_map = {c: b for _, c, b in stock_list}
     prefix_map = {c: p for p, c, _ in stock_list}
@@ -206,7 +210,7 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
             candidates.append((code, rt, hist))
 
     if not candidates:
-        return [], {}
+        return [], {}, (0, 0)
 
     # --- Pass 2: Re-fetch monthly + daily klines to verify ---
     logger.info(f"Pass 1: {len(candidates)} candidates from cache, verifying with fresh klines...")
@@ -291,8 +295,9 @@ def find_new_high_stocks(historical, realtime, stock_list, offline_mode=False):
         _write_json_atomic(CACHE_FILE, cached)
         logger.info(f"Cache updated ({len(cached)} stocks)")
 
-    logger.info(f"Pass 2: {len(new_highs)} verified new-high stocks")
-    return new_highs, daily_klines_cache
+    logger.info(f"Pass 2: {len(new_highs)} verified new-high stocks "
+                f"({len(verified_results)}/{len(candidates)} 候选完成验证)")
+    return new_highs, daily_klines_cache, (len(verified_results), len(candidates))
 def prefetch_daily_klines(new_highs, days=250):
     """Pre-fetch daily klines for all new-high stocks in parallel."""
     return aggregator.prefetch_daily_klines(new_highs, days)
@@ -1154,46 +1159,31 @@ def ensure_sentiment_history():
     return history
 
 
-def main():
-    logger.info("=" * 60)
-    logger.info("A股历史新高股票筛选器")
-    logger.info("=" * 60)
+def _update_sentiment_panel():
+    """抓市场情绪 + 维护情绪历史，写 market_sentiment.json / sentiment_history.json。
 
-    # 定下本轮的截止时刻 —— 所有批次超时都会自动收敛到剩余时间之内
-    import time as _t
-    _t0 = _t.monotonic()
-    aggregator.set_deadline(_t0 + PIPELINE_BUDGET_SECONDS)
+    **必须跑在核心检查点之后。** 这一段要打 9 个数据源 (涨跌停池、炸板池、
+    涨跌家数、乐咕活跃度、THS 热度/热概念/概念汇总/行业排名)，是整条流水线
+    最慢的部分。它以前占着 Step 0a 的位置且请求还是串行的，把整轮预算吃光，
+    轮到候选验证时只剩 1s 地板，6 个候选一个都验不完，"新高 0 只"就把上一轮
+    的正确结果覆盖了。线上真实发生过:
 
-    # Clear per-scan hfq cache
-    aggregator.clear_hfq_cache()
+        [budget] 剩余 -0.0s，跳过人气排名/行业涨跌幅
+        候选验证超时(1.0s): 0/6完成
+        扫描完成 | 新高 0 只
 
-    # Preflight: 数据源连通性检查 + 交易日判断
-    health, is_trading_day, last_trade_date = preflight_check()
+    情绪面板和新高名单在报告里是两块独立内容，谁也不依赖谁。慢的那块不该
+    决定快的那块什么时候能更新 —— 这和"报告发布与扫描解耦"是同一个道理。
 
-    if not aggregator.can_run_scan():
-        logger.error("核心数据源均不可达，跳过本轮扫描")
-        summary.warning("扫描跳过 | 核心数据源均不可达")
-        return 'skipped'
+    Returns:
+        (sentiment, history, today_date)
+    """
+    from datetime import date
 
-    in_trading_hours = _is_in_trading_hours()
-    # 交易时段 = 交易日 + 在交易时间窗口内
-    is_live = is_trading_day and in_trading_hours
-    offline_mode = not is_live
-    if offline_mode:
-        if not is_trading_day:
-            logger.info(f"*** 今日非交易日 (最近交易日: {last_trade_date})，使用历史数据 ***")
-        else:
-            logger.info(f"*** 当前非交易时段，使用上一交易日数据 ***")
-    else:
-        logger.info("交易时段，使用实时数据")
-
-    # Step 0a: Fetch market sentiment
     logger.info("Fetching market sentiment...")
     sentiment = fetch_market_sentiment()
 
     # Load history (with auto-backfill on first run)
-    from datetime import date
-    history_file = SENTIMENT_HISTORY_FILE
     today_date = date.today().strftime('%Y-%m-%d')
     history = ensure_sentiment_history()
 
@@ -1246,12 +1236,52 @@ def main():
             'advance_decline_ratio': sentiment['advance_decline_ratio'],
         })
         history = history[-60:]
-        _write_json_atomic(history_file, history, indent=2)
+        _write_json_atomic(SENTIMENT_HISTORY_FILE, history, indent=2)
 
     sentiment_file = os.path.join(_DIR, 'market_sentiment.json')
     _write_json_atomic(sentiment_file, sentiment, indent=2)
     logger.info(f"Market sentiment saved to {sentiment_file}")
 
+    return sentiment, history, today_date
+
+
+def main():
+    logger.info("=" * 60)
+    logger.info("A股历史新高股票筛选器")
+    logger.info("=" * 60)
+
+    # 定下本轮的截止时刻 —— 所有批次超时都会自动收敛到剩余时间之内
+    import time as _t
+    _t0 = _t.monotonic()
+    aggregator.set_deadline(_t0 + PIPELINE_BUDGET_SECONDS)
+
+    # Clear per-scan hfq cache
+    aggregator.clear_hfq_cache()
+
+    # Preflight: 数据源连通性检查 + 交易日判断
+    health, is_trading_day, last_trade_date = preflight_check()
+
+    if not aggregator.can_run_scan():
+        logger.error("核心数据源均不可达，跳过本轮扫描")
+        summary.warning("扫描跳过 | 核心数据源均不可达")
+        return 'skipped'
+
+    in_trading_hours = _is_in_trading_hours()
+    # 交易时段 = 交易日 + 在交易时间窗口内
+    is_live = is_trading_day and in_trading_hours
+    offline_mode = not is_live
+    if offline_mode:
+        if not is_trading_day:
+            logger.info(f"*** 今日非交易日 (最近交易日: {last_trade_date})，使用历史数据 ***")
+        else:
+            logger.info(f"*** 当前非交易时段，使用上一交易日数据 ***")
+    else:
+        logger.info("交易时段，使用实时数据")
+
+    # --- 核心链路开始 ---
+    # 顺序是有意的: 代码表 -> 月K缓存 -> 实时行情 -> 筛新高 -> 指标 -> 检查点。
+    # 全程只有实时行情和候选验证走网络，稳态下十几秒就能落检查点，
+    # 发布线程随即出报告。情绪面板和富化一律排在检查点之后。
     # Step 0: Get stock list
     stock_list = aggregator.get_all_codes()
     logger.info(f"Total A-share stocks: {len(stock_list)}")
@@ -1282,12 +1312,24 @@ def main():
     # offline_mode 已在 preflight 阶段统一计算
 
     # Step 3: Find new-high stocks (verify 阶段同时预取 250 天日K线)
-    new_highs, daily_klines_cache = find_new_high_stocks(historical, realtime, stock_list, offline_mode=offline_mode)
+    new_highs, daily_klines_cache, (verified_n, candidate_n) = find_new_high_stocks(
+        historical, realtime, stock_list, offline_mode=offline_mode)
     logger.info(f"Found {len(new_highs)} stocks hitting all-time highs today")
+
+    # 有候选却一个都没验完 = 本轮对新高一无所知，不是"今天没有新高"。
+    # 这两种情况都得到空列表，但只有前者绝不能写盘 —— 写了就是拿一个
+    # 纯属超时产物的空名单，覆盖掉上一轮真实的结果。
+    if candidate_n and not verified_n:
+        logger.error(f"{candidate_n} 只候选全部未完成验证，本轮结果不可信，"
+                     f"保留上一版报告")
+        summary.warning(f"扫描跳过 | {candidate_n} 只候选验证超时 | 保留上一版报告")
+        return 'skipped'
 
     if not new_highs:
         logger.info("No stocks found hitting all-time highs today.")
         _write_json_atomic(RESULT_FILE, [])
+        # 情绪面板独立于新高名单，没有新高时它就是报告仅剩的内容，照样要更新
+        sentiment, _history, _today = _update_sentiment_panel()
         _log_summary(0, sentiment, coverage=(len(historical), len(stock_list)))
         return 'empty'
 
@@ -1358,7 +1400,14 @@ def main():
     # 所以先把核心结果落盘: 即使后续被杀，父进程也能据此发布一版
     # "有新高有指标、缺题材人气"的报告，远好过完全不更新。
     _write_json_atomic(RESULT_FILE, _serialize(new_highs), indent=2)
-    logger.info(f"检查点已落盘: {len(new_highs)} 只 (富化前)")
+    logger.info(f"检查点已落盘: {len(new_highs)} 只 (富化前) "
+                f"— 核心链路耗时 {_t.monotonic() - _t0:.1f}s")
+
+    # --- 核心链路结束，以下都是"锦上添花" ---
+
+    # 市场情绪面板 (最慢的一段，~11 个串行请求)。放在检查点之后，
+    # 它再慢也只影响自己，不会再把候选验证挤到 1s 地板上。
+    sentiment, history, today_date = _update_sentiment_panel()
 
     # Step 7-10: Fetch concepts, turnover, announcements (parallel)
     # 以下全是"锦上添花"的富化数据 —— 缺了报告照样能看 (新高名单和价格
@@ -1418,7 +1467,7 @@ def main():
             if entry.get('date') == today_date:
                 entry['hot_boards'] = hot_boards
                 break
-        _write_json_atomic(history_file, history, indent=2)
+        _write_json_atomic(SENTIMENT_HISTORY_FILE, history, indent=2)
         logger.info(f"Hot boards top5 appended to sentiment_history for {today_date}")
 
     # Save industry index changes + Fetch popularity (parallel)
@@ -1458,8 +1507,15 @@ def main():
     # Save results
     _write_json_atomic(RESULT_FILE, _serialize(new_highs), indent=2)
     logger.info(f"Results saved to {RESULT_FILE}")
+    # 部分候选没验完时结果是偏少的 (漏掉的票不会出现在报告里)，必须标出来 ——
+    # 否则"新高 3 只"和"新高 6 只里只验出 3 只"在报告上长得一模一样。
+    notes = []
+    if verified_n < candidate_n:
+        notes.append(f'⚠ 候选仅验证 {verified_n}/{candidate_n}，可能漏股')
+    if not enriched:
+        notes.append('⚠ 时间不足，已跳过富化')
     _log_summary(len(new_highs), sentiment,
-                 note='' if enriched else '⚠ 时间不足，已跳过富化',
+                 note=' '.join(notes),
                  coverage=(len(historical), len(stock_list)))
     _elapsed = _t.monotonic() - _t0
     logger.info(f"本轮耗时 {_elapsed:.1f}s "

@@ -21,6 +21,7 @@ K线类型编码: 01=前复权日K, 02=后复权日K, 11=前复权周K, 12=后�
 import json
 import os
 import re
+import threading
 
 from datasources import session, TIMEOUT, TIMEOUT_LONG, logger, retry, BATCH_TIMEOUT, classify_error
 from datasources import bounded_pool
@@ -408,11 +409,31 @@ def fetch_stock_concepts(code):
 
 # --- Concept heat ---
 
+_block_top_lock = threading.Lock()
+
+
 def _get_block_top():
-    """获取 block_top 数据，单轮内缓存复用。"""
+    """获取 block_top 数据，单轮内缓存复用。
+
+    锁保证 single-flight。情绪面板改并发后，涨停池 / 最热题材 / 最热概念
+    三个任务同时进来，都看到缓存为 None，会对同一个反爬接口发三次相同请求 ——
+    白白 3 倍负载，还拖慢正是要提速的那一段。加锁后后到的线程等第一个填完
+    缓存直接复用。
+
+    (与 _get_ths_v_cookie 是同一类竞态，但那边重复构造的是 V8 isolate，
+     后果是整个进程 abort；这边只是浪费请求。)
+    """
     global _block_top_cache
     if _block_top_cache is not None:
         return _block_top_cache
+    with _block_top_lock:
+        if _block_top_cache is not None:   # 等锁期间别人可能已经填好了
+            return _block_top_cache
+        return _fetch_block_top_uncached()
+
+
+def _fetch_block_top_uncached():
+    global _block_top_cache
     try:
         url = 'https://data.10jqka.com.cn/dataapi/limit_up/block_top/?filter=HS'
         r = session.get(url, timeout=TIMEOUT_LONG, headers=THS_DATA_HEADERS)
@@ -642,24 +663,43 @@ def fetch_popularity_for_stocks(codes, fetch_daily_kline_fn):
 # v Cookie generator for THS anti-crawl (q.10jqka.com.cn)
 _THS_V_JS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ths_v.js')
 _ths_v_code = None  # lazily initialized
+# 这把锁是必须的，不是防御性编程。见下面的说明。
+_ths_v_lock = threading.Lock()
 
 
 def _get_ths_v_cookie():
     """Generate THS 'v' cookie value via embedded JS (py_mini_racer).
     Result is cached for the process lifetime (cookie is time-based, regenerated each call to v()).
+
+    **整个函数在锁内执行。** 原来是无锁的 `if _ths_v_code is None: ... = MiniRacer()`,
+    典型的 check-then-set 竞态。两个调用者 (概念涨幅榜 / 行业涨幅榜) 以前是串行的,
+    竞态一直潜伏; 情绪面板改并发后它们同时跑, 双双看到 None, 各自构造一个
+    MiniRacer, 同进程内 V8 被初始化两次:
+
+        [FATAL:partition_address_space.cc(243)]
+        Check failed: !IsConfigurablePoolInitialized()
+
+    这不是 Python 异常, 是 V8 直接 abort —— 上面的 try/except 拦不住, 整个扫描
+    子进程当场被 SIGTRAP 打死 (app.py 看到的 exit=-5)。每轮扫描都是全新子进程,
+    _ths_v_code 每轮都从 None 开始, 所以这个竞态几乎每轮都会撞上。
+
+    锁的范围覆盖 .call() 而不只是初始化: 一个 MiniRacer 实例背后是一个 V8
+    isolate, 并发调用本身也不安全, 而 v() 只是算个时间戳 cookie, 串行化的代价
+    可以忽略。
     """
     global _ths_v_code
-    try:
-        import py_mini_racer
-        if _ths_v_code is None:
-            with open(_THS_V_JS_PATH, 'r', encoding='utf-8') as f:
-                js_content = f.read()
-            _ths_v_code = py_mini_racer.MiniRacer()
-            _ths_v_code.eval(js_content)
-        return _ths_v_code.call('v')
-    except Exception as e:
-        logger.warning(f"[THS] v cookie generation failed: {e}")
-        return None
+    with _ths_v_lock:
+        try:
+            import py_mini_racer
+            if _ths_v_code is None:
+                with open(_THS_V_JS_PATH, 'r', encoding='utf-8') as f:
+                    js_content = f.read()
+                _ths_v_code = py_mini_racer.MiniRacer()
+                _ths_v_code.eval(js_content)
+            return _ths_v_code.call('v')
+        except Exception as e:
+            logger.warning(f"[THS] v cookie generation failed: {e}")
+            return None
 
 
 def _fetch_industry_ranking_via_summary():

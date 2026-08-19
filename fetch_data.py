@@ -62,14 +62,26 @@ _last_is_trading_day = None   # 最近一次交易日判断 (bool)
 _last_trade_date = ''         # 最近交易日日期 (YYYY-MM-DD)
 
 
-def _log_summary(new_high_count, sentiment=None, note='', coverage=None):
+def _log_summary(new_high_count, sentiment=None, note='', coverage=None,
+                 core_sec=None, total_sec=None):
     """每轮扫描的单行结论。非 verbose 模式下这是唯一一行 INFO。
 
     coverage=(已缓存, 全市场): 月K缓存没建满时必须显式标出 —— Pass 1 只在
     已缓存的股票里筛候选，缓存不全时"新高 0 只"是缓存的问题而不是行情的
     问题。线上因为没这个信息，排查花了很久。
+
+    core_sec/total_sec: 核心链路耗时 / 整轮耗时。分开报是因为这两个数
+    回答的是不同的问题 —— 报告多久刷新一次由**核心**决定 (检查点一落盘
+    发布线程就出报告)，整轮耗时里的差额全是富化，慢了也只是少几个字段。
+    只看总耗时会把"报告更新慢"和"附加信息慢"混为一谈。
+    这行摘要走 'scan' logger，非 verbose 模式下也不会被压掉。
     """
     parts = [f"新高 {new_high_count} 只"]
+    if core_sec is not None:
+        timing = f"核心 {core_sec:.1f}s"
+        if total_sec is not None:
+            timing += f"/总 {total_sec:.1f}s"
+        parts.append(timing)
     if coverage and coverage[0] < coverage[1] * 0.95:
         parts.insert(0, f"⚠ 月K缓存仅 {coverage[0]}/{coverage[1]} 只，结果不完整")
     if sentiment:
@@ -1327,10 +1339,12 @@ def main():
 
     if not new_highs:
         logger.info("No stocks found hitting all-time highs today.")
+        _core_sec = _t.monotonic() - _t0
         _write_json_atomic(RESULT_FILE, [])
         # 情绪面板独立于新高名单，没有新高时它就是报告仅剩的内容，照样要更新
         sentiment, _history, _today = _update_sentiment_panel()
-        _log_summary(0, sentiment, coverage=(len(historical), len(stock_list)))
+        _log_summary(0, sentiment, coverage=(len(historical), len(stock_list)),
+                     core_sec=_core_sec, total_sec=_t.monotonic() - _t0)
         return 'empty'
 
     # Step 4: Set defaults & supplement daily klines for stocks missing from verify cache
@@ -1399,9 +1413,10 @@ def main():
     # 单轮拖到硬超时被强杀的部分 —— 一旦被杀，整轮零产出，报告不更新。
     # 所以先把核心结果落盘: 即使后续被杀，父进程也能据此发布一版
     # "有新高有指标、缺题材人气"的报告，远好过完全不更新。
+    _core_sec = _t.monotonic() - _t0
     _write_json_atomic(RESULT_FILE, _serialize(new_highs), indent=2)
     logger.info(f"检查点已落盘: {len(new_highs)} 只 (富化前) "
-                f"— 核心链路耗时 {_t.monotonic() - _t0:.1f}s")
+                f"— 核心链路耗时 {_core_sec:.1f}s")
 
     # --- 核心链路结束，以下都是"锦上添花" ---
 
@@ -1514,10 +1529,11 @@ def main():
         notes.append(f'⚠ 候选仅验证 {verified_n}/{candidate_n}，可能漏股')
     if not enriched:
         notes.append('⚠ 时间不足，已跳过富化')
+    _elapsed = _t.monotonic() - _t0
     _log_summary(len(new_highs), sentiment,
                  note=' '.join(notes),
-                 coverage=(len(historical), len(stock_list)))
-    _elapsed = _t.monotonic() - _t0
+                 coverage=(len(historical), len(stock_list)),
+                 core_sec=_core_sec, total_sec=_elapsed)
     logger.info(f"本轮耗时 {_elapsed:.1f}s "
                 f"(预算 {PIPELINE_BUDGET_SECONDS:.0f}s"
                 f"{f' + 缓存重建 {_rebuild_cost:.0f}s' if _rebuild_cost > 1.0 else ''})")
